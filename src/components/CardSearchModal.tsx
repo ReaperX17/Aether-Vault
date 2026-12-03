@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { Search, Plus, X, Loader2, Layers, FolderPlus, Sparkles, Check, ShoppingBag } from 'lucide-react';
 import { BoardType, ConditionType, DeckSummary, FinishType, MtgCard } from '../types';
 import { ManaCost } from './ManaCost';
@@ -47,6 +47,8 @@ export const CardSearchModal: React.FC<CardSearchModalProps> = ({
   const [addedMap, setAddedMap] = useState<Record<string, number>>({});
   const [addedBuylistMap, setAddedBuylistMap] = useState<Record<string, number>>({});
   const [printingModalCard, setPrintingModalCard] = useState<MtgCard | null>(null);
+  const searchAbortRef = useRef<AbortController | null>(null);
+  const searchReqIdRef = useRef<number>(0);
 
   useEffect(() => {
     setTarget(defaultTarget);
@@ -59,21 +61,31 @@ export const CardSearchModal: React.FC<CardSearchModalProps> = ({
     if (!isOpen) return;
     const timer = setTimeout(() => {
       runSearch(query);
-    }, 280);
+    }, 220);
     return () => clearTimeout(timer);
   }, [query, isOpen]);
 
   async function runSearch(q: string) {
+    const reqId = ++searchReqIdRef.current;
+    searchAbortRef.current?.abort();
+    const controller = new AbortController();
+    searchAbortRef.current = controller;
     setLoading(true);
     try {
-      const res = await fetch(`/api/scryfall/search?q=${encodeURIComponent(q)}`);
+      const res = await fetch(`/api/scryfall/search?q=${encodeURIComponent(q)}`, {
+        signal: controller.signal
+      });
       const data = await res.json();
+      if (reqId !== searchReqIdRef.current) return;
       setResults(data.data || []);
       setSource(data.source || '');
-    } catch (e) {
+    } catch (e: any) {
+      if (e?.name === 'AbortError') return;
       console.error(e);
     } finally {
-      setLoading(false);
+      if (reqId === searchReqIdRef.current) {
+        setLoading(false);
+      }
     }
   }
 

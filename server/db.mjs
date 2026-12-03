@@ -289,60 +289,60 @@ if (process.env.NODE_ENV !== 'production') {
   `).run();
 }
 
-export function upsertCardCache(card) {
-  const stmt = db.prepare(`
-    INSERT INTO cards_cache (
-      scryfall_id, oracle_id, name, set_code, set_name, collector_number,
-      mana_cost, cmc, type_line, oracle_text, colors, color_identity,
-      rarity, image_normal, image_small, image_art_crop,
-      tcg_usd, tcg_usd_foil, tcg_usd_etched, tcgplayer_id, tcgplayer_url,
-      cardkingdom_url, ck_retail_nonfoil, ck_retail_foil, ck_buylist_nonfoil, ck_buylist_foil,
-      ck_qty_nonfoil, ck_qty_foil, legalities, produced_mana, power, toughness, keywords, updated_at
-    ) VALUES (
-      ?, ?, ?, ?, ?, ?,
-      ?, ?, ?, ?, ?, ?,
-      ?, ?, ?, ?,
-      ?, ?, ?, ?, ?,
-      ?, ?, ?, ?, ?,
-      ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP
-    )
-    ON CONFLICT(scryfall_id) DO UPDATE SET
-      oracle_id = excluded.oracle_id,
-      name = excluded.name,
-      set_code = excluded.set_code,
-      set_name = excluded.set_name,
-      collector_number = excluded.collector_number,
-      mana_cost = excluded.mana_cost,
-      cmc = excluded.cmc,
-      type_line = excluded.type_line,
-      oracle_text = excluded.oracle_text,
-      colors = excluded.colors,
-      color_identity = excluded.color_identity,
-      rarity = excluded.rarity,
-      image_normal = COALESCE(excluded.image_normal, cards_cache.image_normal),
-      image_small = COALESCE(excluded.image_small, cards_cache.image_small),
-      image_art_crop = COALESCE(excluded.image_art_crop, cards_cache.image_art_crop),
-      tcg_usd = COALESCE(excluded.tcg_usd, cards_cache.tcg_usd),
-      tcg_usd_foil = COALESCE(excluded.tcg_usd_foil, cards_cache.tcg_usd_foil),
-      tcg_usd_etched = COALESCE(excluded.tcg_usd_etched, cards_cache.tcg_usd_etched),
-      tcgplayer_id = COALESCE(excluded.tcgplayer_id, cards_cache.tcgplayer_id),
-      tcgplayer_url = COALESCE(excluded.tcgplayer_url, cards_cache.tcgplayer_url),
-      cardkingdom_url = COALESCE(excluded.cardkingdom_url, cards_cache.cardkingdom_url),
-      ck_retail_nonfoil = COALESCE(excluded.ck_retail_nonfoil, cards_cache.ck_retail_nonfoil),
-      ck_retail_foil = COALESCE(excluded.ck_retail_foil, cards_cache.ck_retail_foil),
-      ck_buylist_nonfoil = COALESCE(excluded.ck_buylist_nonfoil, cards_cache.ck_buylist_nonfoil),
-      ck_buylist_foil = COALESCE(excluded.ck_buylist_foil, cards_cache.ck_buylist_foil),
-      ck_qty_nonfoil = COALESCE(excluded.ck_qty_nonfoil, cards_cache.ck_qty_nonfoil),
-      ck_qty_foil = COALESCE(excluded.ck_qty_foil, cards_cache.ck_qty_foil),
-      legalities = excluded.legalities,
-      produced_mana = excluded.produced_mana,
-      power = excluded.power,
-      toughness = excluded.toughness,
-      keywords = excluded.keywords,
-      updated_at = CURRENT_TIMESTAMP
-  `);
+const upsertCardCacheStmt = db.prepare(`
+  INSERT INTO cards_cache (
+    scryfall_id, oracle_id, name, set_code, set_name, collector_number,
+    mana_cost, cmc, type_line, oracle_text, colors, color_identity,
+    rarity, image_normal, image_small, image_art_crop,
+    tcg_usd, tcg_usd_foil, tcg_usd_etched, tcgplayer_id, tcgplayer_url,
+    cardkingdom_url, ck_retail_nonfoil, ck_retail_foil, ck_buylist_nonfoil, ck_buylist_foil,
+    ck_qty_nonfoil, ck_qty_foil, legalities, produced_mana, power, toughness, keywords, updated_at
+  ) VALUES (
+    ?, ?, ?, ?, ?, ?,
+    ?, ?, ?, ?, ?, ?,
+    ?, ?, ?, ?,
+    ?, ?, ?, ?, ?,
+    ?, ?, ?, ?, ?,
+    ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP
+  )
+  ON CONFLICT(scryfall_id) DO UPDATE SET
+    oracle_id = excluded.oracle_id,
+    name = excluded.name,
+    set_code = excluded.set_code,
+    set_name = excluded.set_name,
+    collector_number = excluded.collector_number,
+    mana_cost = excluded.mana_cost,
+    cmc = excluded.cmc,
+    type_line = excluded.type_line,
+    oracle_text = excluded.oracle_text,
+    colors = excluded.colors,
+    color_identity = excluded.color_identity,
+    rarity = excluded.rarity,
+    image_normal = COALESCE(excluded.image_normal, cards_cache.image_normal),
+    image_small = COALESCE(excluded.image_small, cards_cache.image_small),
+    image_art_crop = COALESCE(excluded.image_art_crop, cards_cache.image_art_crop),
+    tcg_usd = COALESCE(excluded.tcg_usd, cards_cache.tcg_usd),
+    tcg_usd_foil = COALESCE(excluded.tcg_usd_foil, cards_cache.tcg_usd_foil),
+    tcg_usd_etched = COALESCE(excluded.tcg_usd_etched, cards_cache.tcg_usd_etched),
+    tcgplayer_id = COALESCE(excluded.tcgplayer_id, cards_cache.tcgplayer_id),
+    tcgplayer_url = COALESCE(excluded.tcgplayer_url, cards_cache.tcgplayer_url),
+    cardkingdom_url = COALESCE(excluded.cardkingdom_url, cards_cache.cardkingdom_url),
+    ck_retail_nonfoil = COALESCE(excluded.ck_retail_nonfoil, cards_cache.ck_retail_nonfoil),
+    ck_retail_foil = COALESCE(excluded.ck_retail_foil, cards_cache.ck_retail_foil),
+    ck_buylist_nonfoil = COALESCE(excluded.ck_buylist_nonfoil, cards_cache.ck_buylist_nonfoil),
+    ck_buylist_foil = COALESCE(excluded.ck_buylist_foil, cards_cache.ck_buylist_foil),
+    ck_qty_nonfoil = COALESCE(excluded.ck_qty_nonfoil, cards_cache.ck_qty_nonfoil),
+    ck_qty_foil = COALESCE(excluded.ck_qty_foil, cards_cache.ck_qty_foil),
+    legalities = excluded.legalities,
+    produced_mana = excluded.produced_mana,
+    power = excluded.power,
+    toughness = excluded.toughness,
+    keywords = excluded.keywords,
+    updated_at = CURRENT_TIMESTAMP
+`);
 
-  stmt.run(
+export function upsertCardCache(card) {
+  upsertCardCacheStmt.run(
     card.scryfall_id,
     card.oracle_id ?? null,
     card.name,

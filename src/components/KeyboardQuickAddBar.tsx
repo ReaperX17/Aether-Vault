@@ -68,6 +68,10 @@ export const KeyboardQuickAddBar: React.FC<KeyboardQuickAddBarProps> = ({
 
   const cardListRef = useRef<HTMLDivElement>(null);
   const setListRef = useRef<HTMLDivElement>(null);
+  const searchAbortRef = useRef<AbortController | null>(null);
+  const searchReqIdRef = useRef<number>(0);
+  const printingsReqIdRef = useRef<number>(0);
+  const setFilterTextRef = useRef<string>('');
 
   const [activeStep, setActiveStep] = useState<'card' | 'set' | 'idle'>('idle');
 
@@ -83,6 +87,7 @@ export const KeyboardQuickAddBar: React.FC<KeyboardQuickAddBarProps> = ({
   const [loadingPrintings, setLoadingPrintings] = useState(false);
   const [setFilterText, setSetFilterText] = useState('');
   const [setHighlightIdx, setSetHighlightIdx] = useState(0);
+  const [visiblePrintingLimit, setVisiblePrintingLimit] = useState(100);
   const [selectedPrintingCard, setSelectedPrintingCard] = useState<MtgCard | null>(null);
 
   // Static Foil / Non-Foil state — NEVER resets automatically; only changes when the user changes it!
@@ -142,33 +147,51 @@ export const KeyboardQuickAddBar: React.FC<KeyboardQuickAddBarProps> = ({
     return () => window.removeEventListener('keydown', onGlobalKeyDown);
   }, []);
 
-  // Search Scryfall / local catalog as user types in Step 1
+  useEffect(() => {
+    setFilterTextRef.current = setFilterText;
+    setVisiblePrintingLimit(100);
+  }, [setFilterText, printings]);
+
+  // Search Scryfall / local catalog as user types in Step 1 (aborting stale requests to prevent dropdown resets)
   useEffect(() => {
     if (!cleanQuery || cleanQuery.length < 2) {
+      searchAbortRef.current?.abort();
+      searchReqIdRef.current++;
       setCardResults([]);
       setLoadingCards(false);
       setCardHighlightIdx(0);
       return;
     }
-    if (selectedBaseCard && selectedBaseCard.name === rawCardInput && activeStep !== 'card') {
+    if (selectedBaseCard && selectedBaseCard.name === rawCardInput) {
       return;
     }
+    const reqId = ++searchReqIdRef.current;
     setLoadingCards(true);
     const timer = setTimeout(async () => {
+      searchAbortRef.current?.abort();
+      const controller = new AbortController();
+      searchAbortRef.current = controller;
       try {
-        const res = await fetch(`/api/scryfall/search?q=${encodeURIComponent(cleanQuery)}`);
+        const res = await fetch(`/api/scryfall/search?q=${encodeURIComponent(cleanQuery)}`, {
+          signal: controller.signal
+        });
         const json = await res.json();
-        const list: MtgCard[] = (json.data || []).slice(0, 15);
+        if (reqId !== searchReqIdRef.current) return;
+        const list: MtgCard[] = (json.data || []).slice(0, 50);
         setCardResults(list);
         setCardHighlightIdx(0);
-      } catch {
-        // ignore
+      } catch (err: any) {
+        if (err?.name === 'AbortError') return;
       } finally {
-        setLoadingCards(false);
+        if (reqId === searchReqIdRef.current) {
+          setLoadingCards(false);
+        }
       }
-    }, 160);
-    return () => clearTimeout(timer);
-  }, [cleanQuery, activeStep]);
+    }, 150);
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [cleanQuery]);
 
   // Scroll highlighted card item into view in Step 1 dropdown
   useEffect(() => {
@@ -184,26 +207,66 @@ export const KeyboardQuickAddBar: React.FC<KeyboardQuickAddBarProps> = ({
     if (el) el.scrollIntoView({ block: 'nearest' });
   }, [setHighlightIdx, activeStep]);
 
-  // Filtered printings in Step 2 dropdown (user can use Up/Down arrows OR type set code/name to filter)
+  // Filtered & ranked printings in Step 2 dropdown (supports multi-token queries like "blb 266", "m21 #265", "alpha", "unfinity")
   const filteredPrintings = useMemo(() => {
-    const q = setFilterText.trim().toLowerCase();
-    if (!q) return printings;
-    const matches = printings.filter(
-      p =>
-        (p.set_code || '').toLowerCase().includes(q) ||
-        (p.set_name || '').toLowerCase().includes(q) ||
-        String(p.collector_number || '').toLowerCase().includes(q)
-    );
-    return matches.length > 0 ? matches : printings;
+    const raw = setFilterText.trim().toLowerCase();
+    if (!raw) return printings;
+    const tokens = raw
+      .split(/\s+/)
+      .map(t => t.replace(/^#/, '').trim())
+      .filter(Boolean);
+    if (tokens.length === 0) return printings;
+
+    const scored: Array<{ p: MtgCard; score: number; origIdx: number }> = [];
+    for (let i = 0; i < printings.length; i++) {
+      const p = printings[i];
+      const code = (p.set_code || '').toLowerCase();
+      const name = (p.set_name || '').toLowerCase();
+      const num = String(p.collector_number || '').toLowerCase();
+      const rarity = (p.rarity || '').toLowerCase();
+      const haystack = `${code} ${name} ${num} #${num} ${rarity}`;
+
+      let allMatch = true;
+      for (const tok of tokens) {
+        if (!haystack.includes(tok)) {
+          allMatch = false;
+          break;
+        }
+      }
+      if (!allMatch) continue;
+
+      let score = 4;
+      const single = tokens.length === 1 ? tokens[0] : '';
+      if (single && (code === single || num === single)) {
+        score = 0;
+      } else if (tokens.length >= 2 && tokens.some(t => code === t) && tokens.some(t => num === t)) {
+        score = 0;
+      } else if (single && (code.startsWith(single) || name.startsWith(single))) {
+        score = 1;
+      } else if (tokens.some(t => code === t)) {
+        score = 2;
+      } else if (name.includes(raw)) {
+        score = 3;
+      }
+      scored.push({ p, score, origIdx: i });
+    }
+
+    scored.sort((a, b) => (a.score !== b.score ? a.score - b.score : a.origIdx - b.origIdx));
+    return scored.map(x => x.p);
   }, [printings, setFilterText]);
+
+  const visiblePrintings = useMemo(
+    () => filteredPrintings.slice(0, visiblePrintingLimit),
+    [filteredPrintings, visiblePrintingLimit]
+  );
 
   // Keep selectedPrintingCard synced with setHighlightIdx while in Step 2
   useEffect(() => {
-    if (filteredPrintings.length > 0) {
-      const clampedIdx = Math.min(setHighlightIdx, filteredPrintings.length - 1);
-      setSelectedPrintingCard(filteredPrintings[clampedIdx]);
+    if (visiblePrintings.length > 0) {
+      const clampedIdx = Math.min(setHighlightIdx, visiblePrintings.length - 1);
+      setSelectedPrintingCard(visiblePrintings[clampedIdx]);
     }
-  }, [setHighlightIdx, filteredPrintings]);
+  }, [setHighlightIdx, visiblePrintings]);
 
   function getUnitPrices(card: MtgCard | null, fin: FinishType) {
     if (!card) return { tcg: 0, ck: 0 };
@@ -222,11 +285,13 @@ export const KeyboardQuickAddBar: React.FC<KeyboardQuickAddBarProps> = ({
 
   // Lock in Step 1 (Card Name) and automatically open & focus Step 2 (Set / Printing Dropdown)
   async function selectCardAndMoveToSetStep(card: MtgCard) {
+    const reqId = ++printingsReqIdRef.current;
     setSelectedBaseCard(card);
     setRawCardInput(card.name);
     setSelectedPrintingCard(card);
     setSetFilterText('');
     setSetHighlightIdx(0);
+    setVisiblePrintingLimit(100);
     setActiveStep('set');
 
     requestAnimationFrame(() => {
@@ -238,8 +303,9 @@ export const KeyboardQuickAddBar: React.FC<KeyboardQuickAddBarProps> = ({
     if (cached && cached.length > 0) {
       setPrintings(cached);
       const idx = cached.findIndex(p => p.scryfall_id === card.scryfall_id);
-      setSetHighlightIdx(idx >= 0 ? idx : 0);
-      setSelectedPrintingCard(cached[idx >= 0 ? idx : 0]);
+      const targetIdx = idx >= 0 && idx < 100 ? idx : 0;
+      setSetHighlightIdx(targetIdx);
+      setSelectedPrintingCard(cached[targetIdx]);
       return;
     }
 
@@ -248,16 +314,27 @@ export const KeyboardQuickAddBar: React.FC<KeyboardQuickAddBarProps> = ({
     try {
       const res = await fetch(`/api/scryfall/printings?name=${encodeURIComponent(card.name)}`);
       const json = await res.json();
+      if (reqId !== printingsReqIdRef.current) return;
       const list: MtgCard[] = Array.isArray(json.data) && json.data.length > 0 ? json.data : [card];
       printingsMemoryCache.set(key, list);
       setPrintings(list);
-      const idx = list.findIndex(p => p.scryfall_id === card.scryfall_id);
-      setSetHighlightIdx(idx >= 0 ? idx : 0);
-      setSelectedPrintingCard(list[idx >= 0 ? idx : 0]);
+      // Only jump highlight to the default printing if the user hasn't started typing a set filter yet
+      if (!setFilterTextRef.current.trim()) {
+        const idx = list.findIndex(p => p.scryfall_id === card.scryfall_id);
+        const targetIdx = idx >= 0 && idx < 100 ? idx : 0;
+        setSetHighlightIdx(targetIdx);
+        setSelectedPrintingCard(list[targetIdx]);
+      } else {
+        setSetHighlightIdx(0);
+      }
     } catch {
-      setPrintings([card]);
+      if (reqId === printingsReqIdRef.current) {
+        setPrintings([card]);
+      }
     } finally {
-      setLoadingPrintings(false);
+      if (reqId === printingsReqIdRef.current) {
+        setLoadingPrintings(false);
+      }
     }
   }
 
@@ -366,16 +443,16 @@ export const KeyboardQuickAddBar: React.FC<KeyboardQuickAddBarProps> = ({
   // Step 2 Key Handler (Set / Printing Dropdown — Up/Down Arrow Keys select the Set!)
   function handleSetInputKeyDown(e: React.KeyboardEvent<HTMLInputElement>) {
     if (e.key === 'ArrowDown') {
-      if (filteredPrintings.length > 0) {
+      if (visiblePrintings.length > 0) {
         e.preventDefault();
-        setSetHighlightIdx(prev => (prev + 1) % filteredPrintings.length);
+        setSetHighlightIdx(prev => (prev + 1) % visiblePrintings.length);
       }
       return;
     }
     if (e.key === 'ArrowUp') {
-      if (filteredPrintings.length > 0) {
+      if (visiblePrintings.length > 0) {
         e.preventDefault();
-        setSetHighlightIdx(prev => (prev - 1 + filteredPrintings.length) % filteredPrintings.length);
+        setSetHighlightIdx(prev => (prev - 1 + visiblePrintings.length) % visiblePrintings.length);
       }
       return;
     }
@@ -383,7 +460,7 @@ export const KeyboardQuickAddBar: React.FC<KeyboardQuickAddBarProps> = ({
     // using the user's static Foil/Non-Foil setting (or Shift+Enter to force Buy List)!
     if (e.key === 'Enter') {
       e.preventDefault();
-      const chosenSet = filteredPrintings[setHighlightIdx] || filteredPrintings[0] || selectedBaseCard;
+      const chosenSet = visiblePrintings[setHighlightIdx] || visiblePrintings[0] || selectedBaseCard;
       if (chosenSet) {
         setSelectedPrintingCard(chosenSet);
         setActiveStep('idle');
@@ -399,7 +476,7 @@ export const KeyboardQuickAddBar: React.FC<KeyboardQuickAddBarProps> = ({
     // in case the user wants to change the static Foil/Non-Foil dropdown with their arrow keys!
     if (e.key === 'Tab' && !e.shiftKey) {
       e.preventDefault();
-      const chosenSet = filteredPrintings[setHighlightIdx] || filteredPrintings[0] || selectedBaseCard;
+      const chosenSet = visiblePrintings[setHighlightIdx] || visiblePrintings[0] || selectedBaseCard;
       if (chosenSet) {
         setSelectedPrintingCard(chosenSet);
       }
@@ -575,6 +652,17 @@ export const KeyboardQuickAddBar: React.FC<KeyboardQuickAddBarProps> = ({
                         />
                       )}
                       <span className="truncate">{card.name}</span>
+                      {card.name.toLowerCase() === cleanQuery.toLowerCase() && (
+                        <span
+                          className={`px-1.5 py-0.5 rounded text-[9px] font-black uppercase shrink-0 ${
+                            isHighlighted
+                              ? 'bg-slate-950 text-amber-300'
+                              : 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                          }`}
+                        >
+                          Exact
+                        </span>
+                      )}
                       <ManaCost cost={card.mana_cost} size="sm" />
                     </div>
                     <div className="flex items-center gap-1.5 shrink-0">
@@ -647,7 +735,9 @@ export const KeyboardQuickAddBar: React.FC<KeyboardQuickAddBarProps> = ({
               onKeyDown={handleSetInputKeyDown}
               placeholder={
                 selectedBaseCard
-                  ? `Select set (${printings.length})...`
+                  ? loadingPrintings
+                    ? 'Loading all printings & sets...'
+                    : `Filter ${printings.length} printings by set, code, or #...`
                   : 'Select card first...'
               }
               className={`w-full pl-3 pr-8 py-2.5 rounded-xl bg-slate-950 border text-xs text-slate-100 placeholder-slate-400 focus:outline-none transition disabled:opacity-40 ${
@@ -680,7 +770,21 @@ export const KeyboardQuickAddBar: React.FC<KeyboardQuickAddBarProps> = ({
                 ref={setListRef}
                 className="flex-1 max-h-72 overflow-y-auto divide-y divide-slate-800/80"
               >
-                {filteredPrintings.map((p, idx) => {
+                {loadingPrintings && (
+                  <div className="px-3 py-2 bg-amber-500/10 text-amber-300 text-[11px] font-semibold flex items-center gap-2">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                    <span>Loading all sets &amp; printings from Scryfall...</span>
+                  </div>
+                )}
+                {visiblePrintings.length === 0 ? (
+                  <div className="px-3 py-6 text-center text-xs text-slate-400">
+                    No printings match &ldquo;{setFilterText}&rdquo; across {printings.length} printings.
+                    <div className="text-[11px] text-slate-500 mt-1">
+                      Try a 3-letter set code (e.g. FDN, BLB, LEA), set name, or collector #.
+                    </div>
+                  </div>
+                ) : (
+                  visiblePrintings.map((p, idx) => {
                   const isHighlighted = idx === setHighlightIdx;
                   const prices = getUnitPrices(p, selectedFinish);
                   return (
@@ -745,7 +849,20 @@ export const KeyboardQuickAddBar: React.FC<KeyboardQuickAddBarProps> = ({
                       </div>
                     </div>
                   );
-                })}
+                })
+                )}
+                {filteredPrintings.length > visiblePrintingLimit && (
+                  <button
+                    type="button"
+                    onMouseDown={e => {
+                      e.preventDefault();
+                      setVisiblePrintingLimit(prev => prev + 100);
+                    }}
+                    className="w-full py-2.5 px-3 text-center text-xs font-bold text-amber-300 hover:bg-slate-900 transition cursor-pointer"
+                  >
+                    Show 100 more printings ({filteredPrintings.length - visiblePrintingLimit} remaining — or type a set name/code above to filter)
+                  </button>
+                )}
               </div>
 
               {/* Side Card Art Preview for Currently Highlighted Set */}

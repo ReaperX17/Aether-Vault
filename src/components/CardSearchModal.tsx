@@ -18,6 +18,8 @@ interface CardSearchModalProps {
   onCardAdded: () => void;
 }
 
+const modalSearchCache = new Map<string, { data: MtgCard[]; source: string }>();
+
 export const CardSearchModal: React.FC<CardSearchModalProps> = ({
   isOpen,
   onClose,
@@ -59,26 +61,44 @@ export const CardSearchModal: React.FC<CardSearchModalProps> = ({
 
   useEffect(() => {
     if (!isOpen) return;
+    const key = query.trim().toLowerCase();
+    const cached = modalSearchCache.get(key);
+    if (cached) {
+      searchAbortRef.current?.abort();
+      searchReqIdRef.current++;
+      setResults(cached.data);
+      setSource(cached.source);
+      setLoading(false);
+      return;
+    }
     const timer = setTimeout(() => {
       runSearch(query);
-    }, 220);
+    }, 200);
     return () => clearTimeout(timer);
   }, [query, isOpen]);
 
   async function runSearch(q: string) {
+    const key = q.trim().toLowerCase();
     const reqId = ++searchReqIdRef.current;
     searchAbortRef.current?.abort();
     const controller = new AbortController();
     searchAbortRef.current = controller;
     setLoading(true);
     try {
-      const res = await fetch(`/api/scryfall/search?q=${encodeURIComponent(q)}`, {
+      const res = await fetch(`/api/scryfall/search?q=${encodeURIComponent(q)}&limit=40`, {
         signal: controller.signal
       });
       const data = await res.json();
       if (reqId !== searchReqIdRef.current) return;
-      setResults(data.data || []);
-      setSource(data.source || '');
+      const list: MtgCard[] = data.data || [];
+      const src: string = data.source || '';
+      if (modalSearchCache.size > 100) {
+        const firstKey = modalSearchCache.keys().next().value;
+        if (firstKey !== undefined) modalSearchCache.delete(firstKey);
+      }
+      modalSearchCache.set(key, { data: list, source: src });
+      setResults(list);
+      setSource(src);
     } catch (e: any) {
       if (e?.name === 'AbortError') return;
       console.error(e);

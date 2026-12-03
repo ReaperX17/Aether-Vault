@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback, useMemo } from 'react';
+import React, { useEffect, useState, useCallback, useMemo, useDeferredValue } from 'react';
 import {
   Globe,
   Users,
@@ -491,10 +491,13 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
     return evaluateDeckBracketAndSalt(deckDetail.cards);
   }, [deckDetail]);
 
+  const deferredPlayerInvSearch = useDeferredValue(playerInvSearch);
+  const deferredSearchQuery = useDeferredValue(searchQuery);
+
   // Filter inspected player's collection
   const filteredPlayerInventory = useMemo(() => {
     if (!playerDetail) return [];
-    const q = playerInvSearch.trim().toLowerCase();
+    const q = deferredPlayerInvSearch.trim().toLowerCase();
     return playerDetail.inventory.filter(item => {
       if (playerInvLocation !== 'ALL' && item.location !== playerInvLocation) return false;
       if (playerInvColor !== 'ALL') {
@@ -514,7 +517,7 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
       }
       return true;
     });
-  }, [playerDetail, playerInvSearch, playerInvColor, playerInvLocation]);
+  }, [playerDetail, deferredPlayerInvSearch, playerInvColor, playerInvLocation]);
 
   const playerLocations = useMemo(() => {
     if (!playerDetail) return [];
@@ -526,13 +529,13 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
   }, [players]);
 
   const displayedPlayers = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+    const q = deferredSearchQuery.trim().toLowerCase();
     if (!q) return players;
     return players.filter(p => (p.name || '').toLowerCase().includes(q));
-  }, [players, searchQuery]);
+  }, [players, deferredSearchQuery]);
 
   const displayedDecks = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+    const q = deferredSearchQuery.trim().toLowerCase();
     return communityDecks.filter(d => {
       if (subTab === 'following' && !d.is_following_author) return false;
       if (colorFilter !== 'ALL') {
@@ -553,7 +556,7 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
       }
       return true;
     });
-  }, [communityDecks, subTab, colorFilter, searchQuery]);
+  }, [communityDecks, subTab, colorFilter, deferredSearchQuery]);
 
   // Determine active card list for Blown-Up Card View
   const activeZoomList = zoomContext === 'deck' ? orderedDeckCards : filteredPlayerInventory;

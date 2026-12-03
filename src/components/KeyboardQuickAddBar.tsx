@@ -38,7 +38,8 @@ interface KeyboardQuickAddBarProps {
   }) => Promise<void>;
 }
 
-// In-memory cache of printings by lowercase card name for instant dropdown loading
+// In-memory caches of card searches & printings for instant 0ms dropdown loading
+const cardSearchClientCache = new Map<string, MtgCard[]>();
 const printingsMemoryCache = new Map<string, MtgCard[]>();
 
 function parseLeadingQty(raw: string): { parsedQty: number | null; cleanQuery: string } {
@@ -152,8 +153,9 @@ export const KeyboardQuickAddBar: React.FC<KeyboardQuickAddBarProps> = ({
     setVisiblePrintingLimit(100);
   }, [setFilterText, printings]);
 
-  // Search Scryfall / local catalog as user types in Step 1 (aborting stale requests to prevent dropdown resets)
+  // Search Scryfall / local catalog as user types in Step 1 (0ms client cache + instant prefix narrowing + race-free aborting)
   useEffect(() => {
+    const qLower = cleanQuery.toLowerCase();
     if (!cleanQuery || cleanQuery.length < 2) {
       searchAbortRef.current?.abort();
       searchReqIdRef.current++;
@@ -165,6 +167,33 @@ export const KeyboardQuickAddBar: React.FC<KeyboardQuickAddBarProps> = ({
     if (selectedBaseCard && selectedBaseCard.name === rawCardInput) {
       return;
     }
+
+    // 1. Instant 0ms hit from client-side memory cache
+    const cached = cardSearchClientCache.get(qLower);
+    if (cached) {
+      searchAbortRef.current?.abort();
+      searchReqIdRef.current++;
+      setCardResults(cached);
+      setCardHighlightIdx(0);
+      setLoadingCards(false);
+      return;
+    }
+
+    // 2. Instant client-side narrowing from currently displayed results while live search fetches
+    setCardResults(prev => {
+      if (prev.length === 0) return prev;
+      const narrowed = prev.filter(c => c.name.toLowerCase().includes(qLower));
+      if (narrowed.length === 0) return prev;
+      narrowed.sort((a, b) => {
+        const al = a.name.toLowerCase();
+        const bl = b.name.toLowerCase();
+        const as = al === qLower ? 0 : al.startsWith(qLower) ? 1 : 2;
+        const bs = bl === qLower ? 0 : bl.startsWith(qLower) ? 1 : 2;
+        return as !== bs ? as - bs : al.length - bl.length;
+      });
+      return narrowed;
+    });
+
     const reqId = ++searchReqIdRef.current;
     setLoadingCards(true);
     const timer = setTimeout(async () => {
@@ -172,12 +201,17 @@ export const KeyboardQuickAddBar: React.FC<KeyboardQuickAddBarProps> = ({
       const controller = new AbortController();
       searchAbortRef.current = controller;
       try {
-        const res = await fetch(`/api/scryfall/search?q=${encodeURIComponent(cleanQuery)}`, {
+        const res = await fetch(`/api/scryfall/search?q=${encodeURIComponent(cleanQuery)}&limit=30`, {
           signal: controller.signal
         });
         const json = await res.json();
         if (reqId !== searchReqIdRef.current) return;
-        const list: MtgCard[] = (json.data || []).slice(0, 50);
+        const list: MtgCard[] = (json.data || []).slice(0, 30);
+        if (cardSearchClientCache.size > 150) {
+          const firstKey = cardSearchClientCache.keys().next().value;
+          if (firstKey !== undefined) cardSearchClientCache.delete(firstKey);
+        }
+        cardSearchClientCache.set(qLower, list);
         setCardResults(list);
         setCardHighlightIdx(0);
       } catch (err: any) {
@@ -187,7 +221,7 @@ export const KeyboardQuickAddBar: React.FC<KeyboardQuickAddBarProps> = ({
           setLoadingCards(false);
         }
       }
-    }, 150);
+    }, 180);
     return () => {
       clearTimeout(timer);
     };

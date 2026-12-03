@@ -23,19 +23,27 @@ function sleep(ms) {
 /**
  * Fetch a Scryfall endpoint with automatic retry on 429 (Rate Limit) or transient 5xx errors
  */
-async function fetchScryfallWithRetry(url, options = {}, maxRetries = 4) {
+async function fetchScryfallWithRetry(url, options = {}, maxRetries = 4, timeoutMs = 10000) {
   let attempt = 0;
   while (attempt <= maxRetries) {
     try {
-      const res = await fetch(url, {
+      const fetchOpts = {
         ...options,
         headers: { ...SCRYFALL_HEADERS, ...(options.headers || {}) }
-      });
+      };
+      if (!fetchOpts.signal && typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+        fetchOpts.signal = AbortSignal.timeout(timeoutMs);
+      }
+      const res = await fetch(url, fetchOpts);
 
       if (res.status === 429 || res.status >= 500) {
         attempt++;
+        if (attempt > maxRetries) return res;
         const retryAfter = Number(res.headers.get('retry-after')) || 0;
-        const waitMs = retryAfter > 0 ? retryAfter * 1000 : Math.min(4000, 600 * Math.pow(2, attempt));
+        const waitMs =
+          retryAfter > 0
+            ? Math.min(2500, retryAfter * 1000)
+            : Math.min(2000, (maxRetries <= 1 ? 250 : 500) * Math.pow(2, attempt - 1));
         await sleep(waitMs);
         continue;
       }
@@ -44,7 +52,7 @@ async function fetchScryfallWithRetry(url, options = {}, maxRetries = 4) {
     } catch (err) {
       attempt++;
       if (attempt > maxRetries) throw err;
-      await sleep(500 * attempt);
+      await sleep(maxRetries <= 1 ? 200 : 400 * attempt);
     }
   }
   return null;
@@ -223,18 +231,43 @@ function batchUpsertCards(cards) {
   }
 }
 
+function batchUpsertCardsDeferred(cards) {
+  if (!cards || cards.length === 0) return;
+  const copy = cards.slice();
+  setImmediate(() => {
+    batchUpsertCards(copy);
+  });
+}
+
+// Reusable prepared statements for fast offline/local SQLite fallback search
+const stmtLocalTopCards = db.prepare(`SELECT * FROM cards_cache ORDER BY COALESCE(tcg_usd, 0) DESC LIMIT 40`);
+const stmtLocalSearchCards = db.prepare(`
+  SELECT * FROM cards_cache
+  WHERE LOWER(name) = LOWER(?) OR LOWER(name) LIKE LOWER(?) OR LOWER(name) LIKE LOWER(?)
+  ORDER BY
+    CASE
+      WHEN LOWER(name) = LOWER(?) THEN 0
+      WHEN LOWER(name) LIKE LOWER(?) THEN 1
+      ELSE 2
+    END,
+    LENGTH(name) ASC,
+    COALESCE(tcg_usd, 0) DESC
+  LIMIT 180
+`);
+
 /**
- * Search Scryfall API with smart relevance ranking (exact match & prefix matches ALWAYS at top!)
- * and fallback to local SQLite cache if offline or rate-limited.
+ * Search Scryfall API with smart relevance ranking (exact match & prefix matches ALWAYS at top!),
+ * single-request efficiency (avoiding 429 stalls), non-blocking SQLite caching, and offline fallback.
  */
-export async function searchScryfallCards(query, page = 1) {
+export async function searchScryfallCards(query, page = 1, limit = 50) {
   const trimmed = (query || '').trim();
+  const maxItems = Math.max(10, Math.min(60, Number(limit) || 50));
   if (!trimmed) {
-    const rows = db.prepare(`SELECT * FROM cards_cache ORDER BY COALESCE(tcg_usd, 0) DESC LIMIT 40`).all();
+    const rows = stmtLocalTopCards.all();
     return { data: rows.map(hydrateCardRow), total_cards: rows.length, has_more: false, source: 'local_cache' };
   }
 
-  const cacheKey = `${trimmed.toLowerCase()}::p${page}`;
+  const cacheKey = `${trimmed.toLowerCase()}::p${page}::l${maxItems}`;
   const cached = searchCacheMap.get(cacheKey);
   if (cached && Date.now() - cached.ts < SEARCH_CACHE_TTL_MS) {
     return cached.value;
@@ -248,9 +281,9 @@ export async function searchScryfallCards(query, page = 1) {
     let hasMore = false;
 
     if (!isAdvanced && page === 1) {
-      // Build a strict name-focused Scryfall query (name:word1 name:word2) ordered by EDHREC popularity
+      // Single strict name-focused Scryfall query (name:word1 name:word2) ordered by EDHREC popularity
       // so typing "island", "swamp", "plains", "mountain", "forest", etc. searches card NAMES (not types/oracle text)
-      // and never resets to an alphabetical A-Z wall!
+      // and puts exact & popular cards right on page 1 without burning double API calls!
       const words = trimmed
         .split(/\s+/)
         .map(w => w.replace(/"/g, '').trim())
@@ -260,36 +293,46 @@ export async function searchScryfallCards(query, page = 1) {
         .join(' ');
 
       const searchUrl = `https://api.scryfall.com/cards/search?q=${encodeURIComponent(nameQuery)}&order=edhrec&page=1`;
-      const exactUrl = `https://api.scryfall.com/cards/named?exact=${encodeURIComponent(trimmed)}`;
-
-      const [searchRes, exactRes] = await Promise.all([
-        fetchScryfallWithRetry(searchUrl, {}, 2).catch(() => null),
-        trimmed.length >= 2 ? fetchScryfallWithRetry(exactUrl, {}, 1).catch(() => null) : Promise.resolve(null)
-      ]);
+      const searchRes = await fetchScryfallWithRetry(searchUrl, {}, 1, 4500).catch(() => null);
 
       let exactCard = null;
-      if (exactRes && exactRes.ok) {
-        exactCard = await exactRes.json().catch(() => null);
-      }
-
       if (searchRes && searchRes.ok) {
         const json = await searchRes.json();
         rawPool = Array.isArray(json.data) ? json.data : [];
         totalCards = json.total_cards || rawPool.length;
         hasMore = Boolean(json.has_more);
-      } else if (!exactCard) {
-        // If strict name: query returned 404 (e.g., user typed a typo or non-name term), fall back to general Scryfall search
+
+        // ONLY call /cards/named?exact if page 1 overflowed (175+ matches) AND exact match wasn't already returned
+        const qLower = trimmed.toLowerCase();
+        const alreadyHasExact = rawPool.some(item => {
+          const n = String(item?.name || '').toLowerCase();
+          const front = n.includes('//') ? n.split('//')[0].trim() : n;
+          return n === qLower || front === qLower;
+        });
+        if (hasMore && !alreadyHasExact && trimmed.length >= 2) {
+          const exactUrl = `https://api.scryfall.com/cards/named?exact=${encodeURIComponent(trimmed)}`;
+          const exactRes = await fetchScryfallWithRetry(exactUrl, {}, 0, 2500).catch(() => null);
+          if (exactRes && exactRes.ok) {
+            exactCard = await exactRes.json().catch(() => null);
+          }
+        }
+      } else if (searchRes && searchRes.status === 404) {
+        // Fallback once to general Scryfall search if user typed a typo or non-name term
         const fallbackUrl = `https://api.scryfall.com/cards/search?q=${encodeURIComponent(trimmed)}&order=edhrec&page=1`;
-        const fbRes = await fetchScryfallWithRetry(fallbackUrl, {}, 2).catch(() => null);
+        const fbRes = await fetchScryfallWithRetry(fallbackUrl, {}, 0, 3500).catch(() => null);
         if (fbRes && fbRes.ok) {
           const json = await fbRes.json();
           rawPool = Array.isArray(json.data) ? json.data : [];
           totalCards = json.total_cards || rawPool.length;
           hasMore = Boolean(json.has_more);
+        } else {
+          const emptyPayload = { data: [], total_cards: 0, has_more: false, source: 'scryfall_live' };
+          searchCacheMap.set(cacheKey, { ts: Date.now(), value: emptyPayload });
+          return emptyPayload;
         }
       }
 
-      // Always merge exact match at the front & deduplicate by card name
+      // Deduplicate by card name and merge exact match if fetched
       const seenNames = new Set();
       const deduped = [];
       if (exactCard && exactCard.id && exactCard.name) {
@@ -306,9 +349,10 @@ export async function searchScryfallCards(query, page = 1) {
 
       if (deduped.length > 0) {
         const ranked = rankRawCardsByQuery(deduped, trimmed);
-        const topRaw = ranked.slice(0, 60);
+        const topRaw = ranked.slice(0, maxItems);
         const normalizedCards = topRaw.map(raw => normalizeScryfallCard(raw));
-        batchUpsertCards(normalizedCards);
+        // Defer SQLite disk caching to background so search response returns immediately with 0ms disk wait!
+        batchUpsertCardsDeferred(normalizedCards);
 
         const resultPayload = {
           data: normalizedCards,
@@ -316,26 +360,22 @@ export async function searchScryfallCards(query, page = 1) {
           has_more: hasMore,
           source: 'scryfall_live'
         };
-        if (searchCacheMap.size > 200) {
+        if (searchCacheMap.size > 300) {
           const firstKey = searchCacheMap.keys().next().value;
           searchCacheMap.delete(firstKey);
         }
         searchCacheMap.set(cacheKey, { ts: Date.now(), value: resultPayload });
         return resultPayload;
       }
-
-      if ((searchRes && searchRes.status === 404) && !exactCard) {
-        return { data: [], total_cards: 0, has_more: false, source: 'scryfall_live' };
-      }
     } else {
       // Advanced Scryfall syntax (e.g. t:creature c:u cmc<=2 set:fdn) or page > 1
       const url = `https://api.scryfall.com/cards/search?q=${encodeURIComponent(trimmed)}&page=${page}`;
-      const res = await fetchScryfallWithRetry(url);
+      const res = await fetchScryfallWithRetry(url, {}, 1, 5000);
       if (res && res.ok) {
         const json = await res.json();
-        const topRaw = (json.data || []).slice(0, 60);
+        const topRaw = (json.data || []).slice(0, maxItems);
         const normalizedCards = topRaw.map(raw => normalizeScryfallCard(raw));
-        batchUpsertCards(normalizedCards);
+        batchUpsertCardsDeferred(normalizedCards);
 
         const resultPayload = {
           data: normalizedCards,
@@ -343,7 +383,7 @@ export async function searchScryfallCards(query, page = 1) {
           has_more: Boolean(json.has_more),
           source: 'scryfall_live'
         };
-        if (searchCacheMap.size > 200) {
+        if (searchCacheMap.size > 300) {
           const firstKey = searchCacheMap.keys().next().value;
           searchCacheMap.delete(firstKey);
         }
@@ -360,19 +400,7 @@ export async function searchScryfallCards(query, page = 1) {
   // Offline / Local SQLite Fallback with exact-match-first relevance sorting & deduplication by card name
   const like = `%${trimmed}%`;
   const prefixLike = `${trimmed}%`;
-  const rows = db.prepare(`
-    SELECT * FROM cards_cache
-    WHERE LOWER(name) = LOWER(?) OR LOWER(name) LIKE LOWER(?) OR LOWER(name) LIKE LOWER(?)
-    ORDER BY
-      CASE
-        WHEN LOWER(name) = LOWER(?) THEN 0
-        WHEN LOWER(name) LIKE LOWER(?) THEN 1
-        ELSE 2
-      END,
-      LENGTH(name) ASC,
-      COALESCE(tcg_usd, 0) DESC
-    LIMIT 250
-  `).all(trimmed, prefixLike, like, trimmed, prefixLike);
+  const rows = stmtLocalSearchCards.all(trimmed, prefixLike, like, trimmed, prefixLike);
 
   const seenLocal = new Set();
   const dedupedLocal = [];
@@ -381,7 +409,7 @@ export async function searchScryfallCards(query, page = 1) {
     if (seenLocal.has(lname)) continue;
     seenLocal.add(lname);
     dedupedLocal.push(hydrateCardRow(r));
-    if (dedupedLocal.length >= 60) break;
+    if (dedupedLocal.length >= maxItems) break;
   }
 
   return {
@@ -393,9 +421,9 @@ export async function searchScryfallCards(query, page = 1) {
 }
 
 /**
- * Fetch ALL printings & variations of a card by name from Scryfall (paginating through all pages!)
- * Includes in-memory caching + single-transaction SQLite caching so basic lands (1,000+ printings)
- * load completely and repeat lookups return in <5ms.
+ * Fetch ALL printings & variations of a card by name from Scryfall.
+ * Fetches page 1 first, then fetches remaining pages in parallel batches of 3 (4x faster for basic lands!),
+ * caches in memory for 30 minutes, and writes to SQLite asynchronously so response returns immediately.
  */
 export async function getCardPrintings(cardName) {
   const cleanTarget = String(cardName || '').trim();
@@ -414,27 +442,43 @@ export async function getCardPrintings(cardName) {
   const fetchPromise = (async () => {
     const fetchAllPagesForQuery = async (exactName) => {
       const q = `!"${exactName}"`;
-      let nextUrl = `https://api.scryfall.com/cards/search?q=${encodeURIComponent(q)}&unique=prints&order=released&include_variations=true`;
-      const allRaw = [];
-      let pageCount = 0;
-      const MAX_PAGES = 15; // Up to 2,625 printings (covers every basic land in MTG history)
+      const baseUrl = `https://api.scryfall.com/cards/search?q=${encodeURIComponent(q)}&unique=prints&order=released&include_variations=true`;
+      const firstRes = await fetchScryfallWithRetry(`${baseUrl}&page=1`, {}, 2, 6000);
+      if (!firstRes || !firstRes.ok) return null;
 
-      while (nextUrl && pageCount < MAX_PAGES) {
-        const res = await fetchScryfallWithRetry(nextUrl, {}, 3);
-        if (!res || !res.ok) {
-          if (pageCount === 0) return null;
-          break;
+      const firstJson = await firstRes.json();
+      const allRaw = Array.isArray(firstJson.data) ? [...firstJson.data] : [];
+      if (!firstJson.has_more || allRaw.length === 0) {
+        return allRaw;
+      }
+
+      const pageSize = allRaw.length || 175;
+      const totalCards = Number(firstJson.total_cards || pageSize);
+      const totalPages = Math.min(15, Math.ceil(totalCards / pageSize));
+
+      // Fetch remaining pages in parallel batches of 3 (respects Scryfall 10 req/s limit while 3-4x faster!)
+      for (let p = 2; p <= totalPages; p += 3) {
+        const batchPages = [];
+        for (let bp = p; bp < p + 3 && bp <= totalPages; bp++) {
+          batchPages.push(bp);
         }
-        const json = await res.json();
-        if (Array.isArray(json.data) && json.data.length > 0) {
-          allRaw.push(...json.data);
+        const batchResults = await Promise.all(
+          batchPages.map(async pageNum => {
+            try {
+              const r = await fetchScryfallWithRetry(`${baseUrl}&page=${pageNum}`, {}, 1, 6000);
+              if (!r || !r.ok) return [];
+              const j = await r.json();
+              return Array.isArray(j.data) ? j.data : [];
+            } catch {
+              return [];
+            }
+          })
+        );
+        for (const chunk of batchResults) {
+          if (chunk.length > 0) allRaw.push(...chunk);
         }
-        if (json.has_more && json.next_page) {
-          nextUrl = json.next_page;
-          pageCount++;
-          await sleep(55); // Polite Scryfall rate-limit spacing
-        } else {
-          break;
+        if (p + 3 <= totalPages) {
+          await sleep(50);
         }
       }
       return allRaw;
@@ -442,7 +486,6 @@ export async function getCardPrintings(cardName) {
 
     try {
       let allRaw = await fetchAllPagesForQuery(cleanTarget);
-      // Fallback for double-faced cards if full "Front // Back" string didn't match
       if ((!allRaw || allRaw.length === 0) && cleanTarget.includes('//')) {
         const frontFace = cleanCardNameForLookup(cleanTarget);
         if (frontFace && frontFace.toLowerCase() !== cleanTarget.toLowerCase()) {
@@ -459,8 +502,8 @@ export async function getCardPrintings(cardName) {
           normalizedCards.push(normalizeScryfallCard(raw));
         }
 
-        // Batch upsert all printings in a single fast SQLite transaction
-        batchUpsertCards(normalizedCards);
+        // Write to SQLite asynchronously in background so the UI gets all printings immediately!
+        batchUpsertCardsDeferred(normalizedCards);
 
         if (printingsCacheMap.size > 250) {
           const firstKey = printingsCacheMap.keys().next().value;

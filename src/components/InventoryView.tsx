@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useDeferredValue, useMemo, useState } from 'react';
 import {
   Search,
   LayoutGrid,
@@ -484,8 +484,28 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     };
   }, [items]);
 
+  // Defer heavy 5,000+ card filtering so typing in the Collection search & subtype bars stays 60fps instant
+  const deferredSearch = useDeferredValue(search);
+  const deferredSubtypeQuery = useDeferredValue(subtypeQuery);
+
+  // Precompute lowercased search haystacks once per items update instead of 25,000+ toLowerCase() calls per keystroke
+  const itemSearchIndex = useMemo(() => {
+    const map = new Map<number, { text: string; typeLower: string }>();
+    for (const item of items) {
+      const typeLower = (item.type_line || '').toLowerCase();
+      const deckNames = (item.used_in_decks || []).map(d => d.deck_name).join(' ');
+      const text = `${item.name || ''} ${typeLower} ${item.set_code || ''} ${item.set_name || ''} ${item.oracle_text || ''} ${deckNames}`.toLowerCase();
+      map.set(item.id, { text, typeLower });
+    }
+    return map;
+  }, [items]);
+
   const filteredItems = useMemo(() => {
-    const q = search.trim().toLowerCase();
+    const q = deferredSearch.trim().toLowerCase();
+    const subQ = deferredSubtypeQuery.trim().toLowerCase();
+    const typeFilterLower = typeFilter !== 'ALL' ? typeFilter.toLowerCase() : '';
+    const supertypeFilterLower = supertypeFilter !== 'ALL' ? supertypeFilter.toLowerCase() : '';
+
     const list = items.filter(item => {
       const avail = Number(item.available_qty ?? item.quantity);
       const inDecks = Number(item.in_decks_qty ?? 0);
@@ -498,13 +518,10 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
         if (!usedInTargetDeck) return false;
       }
 
+      const indexed = itemSearchIndex.get(item.id);
       if (q) {
-        const matchName = item.name.toLowerCase().includes(q);
-        const matchType = (item.type_line || '').toLowerCase().includes(q);
-        const matchSet = (item.set_code || '').toLowerCase().includes(q) || (item.set_name || '').toLowerCase().includes(q);
-        const matchOracle = (item.oracle_text || '').toLowerCase().includes(q);
-        const matchDeck = (item.used_in_decks || []).some(d => d.deck_name.toLowerCase().includes(q));
-        if (!matchName && !matchType && !matchSet && !matchOracle && !matchDeck) return false;
+        const haystack = indexed ? indexed.text : (item.name || '').toLowerCase();
+        if (!haystack.includes(q)) return false;
       }
       if (locationFilter !== 'ALL' && item.location !== locationFilter) return false;
       if (finishFilter !== 'ALL' && item.finish !== finishFilter) return false;
@@ -517,22 +534,11 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
         if (cmcFilter === '6+' ? mv < 6 : mv !== Number(cmcFilter)) return false;
       }
 
-      // Card Type filter (Creature, Artifact, Enchantment, Instant, Sorcery, Planeswalker, Land, Battle)
-      const typeLineLower = (item.type_line || '').toLowerCase();
-      if (typeFilter !== 'ALL') {
-        if (!typeLineLower.includes(typeFilter.toLowerCase())) return false;
-      }
-
-      // Supertype filter (Legendary, Basic, Snow, Token)
-      if (supertypeFilter !== 'ALL') {
-        if (!typeLineLower.includes(supertypeFilter.toLowerCase())) return false;
-      }
-
-      // Subtype / Tribe filter (e.g. Dragon, Elf, Equipment, Aura, Zombie)
-      const subQ = subtypeQuery.trim().toLowerCase();
-      if (subQ) {
-        if (!typeLineLower.includes(subQ)) return false;
-      }
+      // Card Type, Supertype, Subtype filters using precomputed lowercased type_line
+      const typeLineLower = indexed ? indexed.typeLower : (item.type_line || '').toLowerCase();
+      if (typeFilterLower && !typeLineLower.includes(typeFilterLower)) return false;
+      if (supertypeFilterLower && !typeLineLower.includes(supertypeFilterLower)) return false;
+      if (subQ && !typeLineLower.includes(subQ)) return false;
 
       // Color & Multi-Color filter
       const cardColors = (item.colors && item.colors.length > 0 ? item.colors : item.color_identity) || [];
@@ -584,9 +590,10 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     return list;
   }, [
     items,
+    itemSearchIndex,
     availabilityTab,
     deckFilterId,
-    search,
+    deferredSearch,
     locationFilter,
     selectedColors,
     multiColorOnly,
@@ -594,7 +601,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     colorMatchMode,
     typeFilter,
     supertypeFilter,
-    subtypeQuery,
+    deferredSubtypeQuery,
     setCodeFilter,
     cmcFilter,
     finishFilter,

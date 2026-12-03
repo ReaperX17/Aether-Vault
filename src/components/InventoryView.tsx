@@ -2157,22 +2157,24 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
 
                           {/* Row 2: Dedicated Commander & Background Actions */}
                           {isLegendaryCmdrCandidate && (
-                            <div className="flex items-center gap-1.5 pt-0.5">
+                            <div
+                              className={`grid gap-1.5 pt-0.5 ${
+                                targetDeck ? 'grid-cols-2' : 'grid-cols-1'
+                              }`}
+                            >
                               <button
                                 type="button"
                                 disabled={addingCardId === item.id}
                                 onClick={() => handleCreateNewDeckWithCommander(item)}
-                                className="flex-1 px-2 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/35 border border-emerald-500/45 text-emerald-300 font-bold text-[11px] flex items-center justify-center gap-1 transition cursor-pointer"
+                                className="min-w-0 w-full px-2 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/35 border border-emerald-500/45 text-emerald-300 font-bold text-[11px] flex items-center justify-center gap-1 transition cursor-pointer overflow-hidden"
                                 title={
                                   cmdRole === 'background'
                                     ? `Create a brand-new Commander deck with ${item.name} as Background`
                                     : `Create a brand-new Commander deck with ${item.name} as Commander`
                                 }
                               >
-                                <span>👑</span>
-                                <span className="truncate">
-                                  {cmdRole === 'background' ? 'New Deck w/ Background' : 'New Deck as Commander'}
-                                </span>
+                                <span className="shrink-0">👑</span>
+                                <span className="truncate">New Deck</span>
                               </button>
 
                               {targetDeck && (
@@ -2180,14 +2182,17 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                                   type="button"
                                   disabled={addingCardId === item.id}
                                   onClick={() => handleQuickAddToDeck(item, targetDeck.id, 'commander')}
-                                  className="px-2 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/30 border border-amber-500/40 text-amber-300 text-[11px] font-bold cursor-pointer shrink-0"
+                                  className="min-w-0 w-full px-2 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/30 border border-amber-500/40 text-amber-300 text-[11px] font-bold flex items-center justify-center gap-1 transition cursor-pointer overflow-hidden"
                                   title={
                                     cmdRole === 'background'
                                       ? `Add ${item.name} as Background in Commander zone of ${targetDeck.name}`
                                       : `Set ${item.name} as Commander of ${targetDeck.name}`
                                   }
                                 >
-                                  {cmdRole === 'background' ? '👑 Set BG' : '👑 Set Cmdr'}
+                                  <span className="shrink-0">👑</span>
+                                  <span className="truncate">
+                                    {cmdRole === 'background' ? 'Set BG' : 'Set Cmdr'}
+                                  </span>
                                 </button>
                               )}
                             </div>
@@ -2456,7 +2461,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                                     }
                                   >
                                     <span>👑</span>
-                                    <span>{cmdRole === 'background' ? 'New Deck w/ BG' : 'New Deck as Cmdr'}</span>
+                                    <span>New Deck</span>
                                   </button>
                                 )}
 

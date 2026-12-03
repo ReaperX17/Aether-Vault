@@ -652,17 +652,6 @@ export const KeyboardQuickAddBar: React.FC<KeyboardQuickAddBarProps> = ({
                         />
                       )}
                       <span className="truncate">{card.name}</span>
-                      {card.name.toLowerCase() === cleanQuery.toLowerCase() && (
-                        <span
-                          className={`px-1.5 py-0.5 rounded text-[9px] font-black uppercase shrink-0 ${
-                            isHighlighted
-                              ? 'bg-slate-950 text-amber-300'
-                              : 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
-                          }`}
-                        >
-                          Exact
-                        </span>
-                      )}
                       <ManaCost cost={card.mana_cost} size="sm" />
                     </div>
                     <div className="flex items-center gap-1.5 shrink-0">

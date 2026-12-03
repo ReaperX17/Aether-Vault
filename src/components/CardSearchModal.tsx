@@ -352,42 +352,47 @@ export const CardSearchModal: React.FC<CardSearchModalProps> = ({
                 return (
                   <div
                     key={card.scryfall_id}
-                    className="flex flex-col rounded-xl bg-slate-950/70 border border-slate-800 hover:border-slate-600/80 overflow-hidden transition group"
+                    className="flex flex-col rounded-2xl bg-slate-950/90 border border-slate-800 hover:border-slate-600/80 overflow-hidden transition group"
                   >
-                    <div className="relative aspect-[63/88] w-full bg-slate-900 overflow-hidden">
-                      {card.image_normal ? (
-                        <img
-                          src={card.image_normal}
-                          alt={card.name}
-                          loading="lazy"
-                          className="w-full h-full object-cover group-hover:scale-[1.02] transition duration-200"
-                        />
-                      ) : (
-                        <div className="w-full h-full flex items-center justify-center text-slate-500 text-xs p-4 text-center">
-                          {card.name}
-                        </div>
-                      )}
-
-                      <div className="absolute top-2 left-2 flex flex-col gap-1">
-                        <span className="px-2 py-0.5 rounded-md bg-slate-950/85 backdrop-blur-xs border border-slate-700 text-[11px] font-mono font-bold text-amber-300 uppercase">
-                          {card.set_code} #{card.collector_number}
-                        </span>
-                        {(card.owned_qty ?? 0) > 0 && (
-                          <span className="px-2 py-0.5 rounded-md bg-emerald-950/90 border border-emerald-500/50 text-[11px] font-semibold text-emerald-300">
-                            In Vault: {card.owned_qty}
+                    <div className="p-2.5 bg-slate-950 border-b border-slate-800/80 space-y-2">
+                      <div className="flex items-center justify-between gap-1.5 min-w-0">
+                        <div className="flex items-center gap-1 min-w-0 flex-wrap">
+                          <span className="px-1.5 py-0.5 rounded-md bg-slate-900 border border-slate-700 text-[10px] font-mono font-bold text-amber-300 uppercase">
+                            {card.set_code} #{card.collector_number}
                           </span>
-                        )}
+                          {(card.owned_qty ?? 0) > 0 && (
+                            <span className="px-1.5 py-0.5 rounded-md bg-emerald-950/90 border border-emerald-500/50 text-[10px] font-semibold text-emerald-300">
+                              In Vault: {card.owned_qty}
+                            </span>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setPrintingModalCard(card)}
+                          className="px-2 py-0.5 rounded-md bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[10px] font-semibold text-slate-200 flex items-center gap-1 transition shrink-0 cursor-pointer"
+                          title="Switch Set / Printing"
+                        >
+                          <Sparkles className="w-3 h-3 text-amber-400" />
+                          Printings
+                        </button>
                       </div>
 
-                      <button
-                        type="button"
-                        onClick={() => setPrintingModalCard(card)}
-                        className="absolute top-2 right-2 px-2 py-1 rounded-md bg-slate-950/85 hover:bg-slate-900 border border-slate-700 text-[11px] text-slate-200 flex items-center gap-1 transition"
-                        title="Switch Set / Printing"
-                      >
-                        <Sparkles className="w-3 h-3 text-amber-400" />
-                        Printings
-                      </button>
+                      <div className="p-1.5 rounded-xl bg-slate-900/90 border-2 border-slate-700/80 group-hover:border-amber-500/60 transition">
+                        <div className="aspect-[63/88] w-full rounded-[9px] bg-slate-950 overflow-hidden">
+                          {card.image_normal ? (
+                            <img
+                              src={card.image_normal}
+                              alt={card.name}
+                              loading="lazy"
+                              className="w-full h-full object-contain group-hover:scale-[1.015] transition duration-200"
+                            />
+                          ) : (
+                            <div className="w-full h-full flex items-center justify-center text-slate-500 text-xs p-4 text-center">
+                              {card.name}
+                            </div>
+                          )}
+                        </div>
+                      </div>
                     </div>
 
                     <div className="p-3 flex-1 flex flex-col justify-between gap-2.5">

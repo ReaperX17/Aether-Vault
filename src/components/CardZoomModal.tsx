@@ -505,54 +505,61 @@ export const CardZoomModal: React.FC<CardZoomModalProps> = ({
           )}
         </div>
 
-        {/* Left Column: Blown-Up High-Res Card Artwork */}
+        {/* Left Column: Blown-Up High-Res Card Artwork in Broad Showcase Frame (Zero Overlays on Card) */}
         <div className="md:col-span-5 flex flex-col items-center">
-          <div
-            className={`relative w-full max-w-[260px] sm:max-w-[330px] md:max-w-[360px] aspect-[63/88] rounded-[20px] overflow-hidden bg-slate-950 shadow-2xl border-2 ${
-              finish === 'foil'
-                ? 'border-amber-400 shadow-amber-500/20'
-                : finish === 'etched'
-                  ? 'border-purple-400 shadow-purple-500/20'
-                  : 'border-slate-800'
-            }`}
-          >
-            <img
-              src={highResImg}
-              alt={card.name}
-              onError={e => {
-                const imgEl = e.currentTarget as HTMLImageElement;
-                if (activeFace === 'back' && !backImgFallbackRotate) {
-                  setBackImgFallbackRotate(true);
-                  return;
-                }
-                if (baseImg && imgEl.src !== baseImg) {
-                  imgEl.src = baseImg;
-                }
-              }}
-              className={`w-full h-full object-contain transition-transform duration-300 ${
-                activeFace === 'back' && backImgFallbackRotate ? 'rotate-180' : ''
-              }`}
-            />
-            {finish !== 'nonfoil' && (
-              <div className="absolute top-3 left-3 px-2.5 py-1 rounded-lg bg-amber-500/95 text-slate-950 font-black text-xs uppercase shadow-lg">
-                ✨ {finish}
+          <div className="w-full max-w-[290px] sm:max-w-[355px] md:max-w-[385px] rounded-3xl bg-slate-950/95 border border-slate-800 p-3 sm:p-3.5 shadow-2xl space-y-2.5">
+            {/* Top Strip Above Card: Set Edition, Foil/Etched Finish, and Double-Faced Indicator */}
+            <div className="flex flex-wrap items-center justify-between gap-1.5 px-0.5">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {card.set_code && (
+                  <span className="px-2 py-0.5 rounded-md bg-slate-900 border border-slate-700 text-[11px] font-mono font-bold text-amber-300 uppercase">
+                    {card.set_code}
+                    {card.collector_number ? ` #${card.collector_number}` : ''}
+                  </span>
+                )}
+                {finish !== 'nonfoil' && (
+                  <span className="px-2 py-0.5 rounded-md bg-amber-500/95 text-slate-950 font-black text-[10px] uppercase shadow-xs">
+                    ✨ {finish}
+                  </span>
+                )}
               </div>
-            )}
-            {canFlip && (
-              <button
-                type="button"
-                onClick={() => setIsFlipped(v => !v)}
-                className="absolute bottom-3 inset-x-4 py-2 px-3 rounded-xl bg-slate-950/90 hover:bg-amber-500 text-amber-300 hover:text-slate-950 border border-amber-400/60 font-extrabold text-xs flex items-center justify-center gap-2 shadow-xl backdrop-blur-md transition cursor-pointer"
-                title="Flip between Front and Back side of this Transform / Double-Faced card (Shortcut: F)"
-              >
-                <RefreshCw className={`w-4 h-4 transition-transform duration-300 ${isFlipped ? 'rotate-180' : ''}`} />
-                <span>
-                  {isFlipped
-                    ? `Viewing Back Side (${faceNames[1] || 'Back'}) • Flip to Front`
-                    : `Flip to Back Side (${faceNames[1] || 'Transform'})`}
+              {canFlip && (
+                <span className="px-2 py-0.5 rounded-md bg-sky-500/15 border border-sky-500/40 text-sky-300 text-[10px] font-bold">
+                  {isFlipped ? 'Back Side' : 'Front Side'}
                 </span>
-              </button>
-            )}
+              )}
+            </div>
+
+            {/* Broad Padded Border Frame Around Full Unobstructed Card Visual */}
+            <div
+              className={`p-2 sm:p-2.5 rounded-2xl bg-slate-900/95 border-2 shadow-inner ${
+                finish === 'foil'
+                  ? 'border-amber-400/80 shadow-amber-500/15'
+                  : finish === 'etched'
+                    ? 'border-purple-400/80 shadow-purple-500/15'
+                    : 'border-slate-700/90'
+              }`}
+            >
+              <div className="aspect-[63/88] w-full rounded-[14px] overflow-hidden bg-slate-950">
+                <img
+                  src={highResImg}
+                  alt={card.name}
+                  onError={e => {
+                    const imgEl = e.currentTarget as HTMLImageElement;
+                    if (activeFace === 'back' && !backImgFallbackRotate) {
+                      setBackImgFallbackRotate(true);
+                      return;
+                    }
+                    if (baseImg && imgEl.src !== baseImg) {
+                      imgEl.src = baseImg;
+                    }
+                  }}
+                  className={`w-full h-full object-contain transition-transform duration-300 ${
+                    activeFace === 'back' && backImgFallbackRotate ? 'rotate-180' : ''
+                  }`}
+                />
+              </div>
+            </div>
           </div>
 
           {/* Below-Image Quick Flip, Quantity & Set Controls */}
@@ -561,7 +568,7 @@ export const CardZoomModal: React.FC<CardZoomModalProps> = ({
               <button
                 type="button"
                 onClick={() => setIsFlipped(v => !v)}
-                className={`px-3.5 py-1.5 rounded-xl border text-xs font-extrabold flex items-center gap-1.5 transition cursor-pointer ${
+                className={`px-3.5 py-2 rounded-xl border text-xs font-extrabold flex items-center gap-1.5 transition cursor-pointer ${
                   isFlipped
                     ? 'bg-amber-500 text-slate-950 border-amber-400 shadow-md'
                     : 'bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 border-sky-500/50'
@@ -569,7 +576,11 @@ export const CardZoomModal: React.FC<CardZoomModalProps> = ({
                 title="Shortcut: Press 'F' to flip card"
               >
                 <RefreshCw className={`w-3.5 h-3.5 transition-transform duration-300 ${isFlipped ? 'rotate-180' : ''}`} />
-                <span>{isFlipped ? 'Flip to Front Side (F)' : 'Flip to Back Side (F)'}</span>
+                <span>
+                  {isFlipped
+                    ? `Flip to Front Side (${faceNames[0] || 'Front'})`
+                    : `Flip to Back Side (${faceNames[1] || 'Transform'})`}
+                </span>
               </button>
             )}
             {card.id !== undefined && onUpdateInventoryQty && card.quantity !== undefined && (

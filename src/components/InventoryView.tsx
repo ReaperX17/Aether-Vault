@@ -1927,103 +1927,115 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
             return (
               <div
                 key={item.id}
-                className={`flex flex-col rounded-2xl bg-slate-900/90 border overflow-hidden transition group ${
+                className={`flex flex-col rounded-2xl bg-slate-900/95 border overflow-hidden transition group ${
                   isChecked ? 'border-amber-400 ring-2 ring-amber-400/40' : 'border-slate-800 hover:border-slate-700'
                 }`}
               >
-                <div className="relative aspect-[63/88] w-full bg-slate-950 overflow-hidden">
-                  {displayImageUrl ? (
-                    <img
-                      src={displayImageUrl}
-                      alt={item.name}
-                      loading="lazy"
-                      onClick={() => setZoomedItemId(item.id)}
-                      title="Click to see blown-up card view"
-                      className="w-full h-full object-cover group-hover:scale-[1.02] transition duration-200 cursor-zoom-in"
-                    />
-                  ) : (
-                    <div
-                      onClick={() => setZoomedItemId(item.id)}
-                      title="Click to see blown-up card view"
-                      className="w-full h-full flex items-center justify-center text-slate-500 text-xs cursor-zoom-in p-4 text-center"
-                    >
-                      {item.name}
-                    </div>
-                  )}
+                {/* Broad Framed Card Visual Container (Zero overlays on top of the card artwork!) */}
+                <div className="bg-slate-950/90 p-2.5 sm:p-3 border-b border-slate-800/90 space-y-2">
+                  {/* Top Control Strip: Checkbox + Set/Foil Badges (Left) | Set Switcher & Flip (Right) */}
+                  <div className="flex items-center justify-between gap-1.5 min-w-0">
+                    <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
+                      <button
+                        type="button"
+                        onClick={() => toggleSelectId(item.id)}
+                        className={`p-1 rounded-lg border transition cursor-pointer shrink-0 ${
+                          isChecked
+                            ? 'bg-amber-500 border-amber-300 text-slate-950'
+                            : 'bg-slate-900 border-slate-700 text-slate-300 hover:text-white'
+                        }`}
+                        title="Select card for bulk action"
+                      >
+                        {isChecked ? <CheckSquare className="w-3.5 h-3.5" /> : <Square className="w-3.5 h-3.5" />}
+                      </button>
 
-                  {/* Top Left Checkbox + Set & Foil Badges */}
-                  <div className="absolute top-2.5 left-2.5 flex items-start gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => toggleSelectId(item.id)}
-                      className={`p-1.5 rounded-lg border backdrop-blur-xs transition cursor-pointer ${
-                        isChecked
-                          ? 'bg-amber-500 border-amber-300 text-slate-950'
-                          : 'bg-slate-950/85 border-slate-700 text-slate-300 hover:text-white'
-                      }`}
-                      title="Select card for bulk action"
-                    >
-                      {isChecked ? <CheckSquare className="w-4 h-4" /> : <Square className="w-4 h-4" />}
-                    </button>
-
-                    <div className="flex flex-col gap-1">
-                      <span className="px-2 py-0.5 rounded-md bg-slate-950/90 border border-slate-700 text-[11px] font-mono font-bold text-amber-300 uppercase">
+                      <span className="px-1.5 py-0.5 rounded-md bg-slate-900 border border-slate-700 text-[10px] font-mono font-bold text-amber-300 uppercase truncate">
                         {item.set_code} #{item.collector_number}
                       </span>
+
                       {item.finish !== 'nonfoil' && (
-                        <span className="px-2 py-0.5 rounded-md bg-amber-500/90 text-slate-950 text-[10px] font-bold uppercase shadow-xs">
+                        <span className="px-1.5 py-0.5 rounded-md bg-amber-500/90 text-slate-950 text-[10px] font-black uppercase shrink-0">
                           ✨ {item.finish}
                         </span>
                       )}
                     </div>
-                  </div>
 
-                  {/* Top Right Flip Toggle (for Transform / DFC cards) + Printing Switcher */}
-                  <div className="absolute top-2.5 right-2.5 flex flex-col items-end gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => setPrintingPickerItem(item)}
-                      className="px-2 py-1 rounded-md bg-slate-950/85 hover:bg-slate-900 border border-slate-700 text-[11px] text-slate-200 flex items-center gap-1 transition cursor-pointer"
-                      title="Change Set / Printing"
-                    >
-                      <Sparkles className="w-3 h-3 text-amber-400" />
-                      Set
-                    </button>
-
-                    {canFlip && (
+                    <div className="flex items-center gap-1 shrink-0">
                       <button
                         type="button"
-                        onClick={e => toggleFlipCardId(item.id, e)}
-                        className={`px-2 py-1 rounded-md border text-[11px] font-extrabold flex items-center gap-1 shadow-md transition cursor-pointer ${
-                          isCardFlipped
-                            ? 'bg-amber-500 text-slate-950 border-amber-300'
-                            : 'bg-slate-950/90 hover:bg-sky-500/25 text-sky-300 border-sky-400/60'
-                        }`}
-                        title="Flip between Front and Back side of this Transform / Double-Faced card"
+                        onClick={() => setPrintingPickerItem(item)}
+                        className="px-2 py-1 rounded-md bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[10px] font-semibold text-slate-200 flex items-center gap-1 transition cursor-pointer"
+                        title="Change Set / Printing"
                       >
-                        <RefreshCw className={`w-3 h-3 transition-transform duration-300 ${isCardFlipped ? 'rotate-180' : ''}`} />
-                        <span>{isCardFlipped ? 'Back' : 'Flip'}</span>
+                        <Sparkles className="w-3 h-3 text-amber-400" />
+                        <span>Set</span>
                       </button>
-                    )}
+
+                      {canFlip && (
+                        <button
+                          type="button"
+                          onClick={e => toggleFlipCardId(item.id, e)}
+                          className={`px-2 py-1 rounded-md border text-[10px] font-extrabold flex items-center gap-1 transition cursor-pointer ${
+                            isCardFlipped
+                              ? 'bg-amber-500 text-slate-950 border-amber-300'
+                              : 'bg-slate-900 hover:bg-sky-500/25 text-sky-300 border-sky-400/60'
+                          }`}
+                          title="Flip between Front and Back side of this Transform / Double-Faced card"
+                        >
+                          <RefreshCw className={`w-3 h-3 transition-transform duration-300 ${isCardFlipped ? 'rotate-180' : ''}`} />
+                          <span>{isCardFlipped ? 'Back' : 'Flip'}</span>
+                        </button>
+                      )}
+                    </div>
                   </div>
 
-                  {/* Bottom Overlay Quantity Stepper */}
-                  <div className="absolute bottom-2.5 inset-x-2.5 flex items-center justify-between px-2.5 py-1.5 rounded-xl bg-slate-950/90 backdrop-blur-md border border-slate-700/80">
-                    <div className="flex items-center gap-1.5">
+                  {/* Unobstructed Card Visual inside Broad Showcase Border */}
+                  <div
+                    onClick={() => setZoomedItemId(item.id)}
+                    title="Click to see blown-up card view"
+                    className={`p-1.5 sm:p-2 rounded-2xl bg-slate-900/90 border-2 shadow-inner cursor-zoom-in transition ${
+                      item.finish === 'foil'
+                        ? 'border-amber-400/70 shadow-amber-500/10 group-hover:border-amber-300'
+                        : item.finish === 'etched'
+                          ? 'border-purple-400/70 shadow-purple-500/10 group-hover:border-purple-300'
+                          : 'border-slate-700/80 group-hover:border-amber-500/60'
+                    }`}
+                  >
+                    <div className="aspect-[63/88] w-full rounded-[10px] overflow-hidden bg-slate-950">
+                      {displayImageUrl ? (
+                        <img
+                          src={displayImageUrl}
+                          alt={item.name}
+                          loading="lazy"
+                          className="w-full h-full object-contain group-hover:scale-[1.015] transition duration-200"
+                        />
+                      ) : (
+                        <div className="w-full h-full flex items-center justify-center text-slate-500 text-xs p-4 text-center">
+                          {item.name}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Bottom Control Strip: Quantity Stepper & Delete (Cleanly Below Card) */}
+                  <div className="flex items-center justify-between gap-1.5 px-2 py-1.5 rounded-xl bg-slate-900/95 border border-slate-800">
+                    <div className="flex items-center gap-1">
                       <button
                         type="button"
                         onClick={() => onUpdateItem(item.id, { quantity: item.quantity - 1 })}
                         className="p-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 transition cursor-pointer"
+                        title="Decrease quantity"
                       >
                         <Minus className="w-3.5 h-3.5" />
                       </button>
-                      <span className="font-mono font-bold text-sm text-amber-300 px-1.5">
+                      <span className="font-mono font-bold text-xs sm:text-sm text-amber-300 px-1.5">
                         {item.quantity}x
                       </span>
                       <button
                         type="button"
                         onClick={() => onUpdateItem(item.id, { quantity: item.quantity + 1 })}
                         className="p-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 transition cursor-pointer"
+                        title="Increase quantity"
                       >
                         <Plus className="w-3.5 h-3.5" />
                       </button>
@@ -2036,7 +2048,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                       title="Remove from Collection"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
-                      Delete
+                      <span className="hidden sm:inline">Delete</span>
                     </button>
                   </div>
                 </div>

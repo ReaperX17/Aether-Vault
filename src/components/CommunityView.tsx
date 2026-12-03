@@ -754,59 +754,65 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
                       return (
                         <div
                           key={card.id}
-                          className="rounded-xl bg-slate-950 border border-slate-800/90 overflow-hidden flex flex-col group hover:border-amber-500/50 transition"
+                          className="rounded-2xl bg-slate-950 border border-slate-800/90 overflow-hidden flex flex-col group hover:border-amber-500/50 transition"
                         >
-                          <div
-                            onClick={() => {
-                              setZoomContext('deck');
-                              setZoomCardIndex(flatIdx >= 0 ? flatIdx : 0);
-                            }}
-                            className="relative aspect-[63/88] bg-slate-900 cursor-zoom-in overflow-hidden"
-                          >
-                            {imgUrl ? (
-                              <img
-                                src={imgUrl}
-                                alt={card.name}
-                                loading="lazy"
-                                className="w-full h-full object-cover group-hover:scale-[1.03] transition duration-200"
-                              />
-                            ) : (
-                              <div className="w-full h-full flex items-center justify-center p-3 text-center text-xs text-slate-400 font-bold">
-                                {card.name}
+                          <div className="p-2 sm:p-2.5 bg-slate-950 border-b border-slate-800/80 space-y-2">
+                            <div className="flex items-center justify-between gap-1.5">
+                              <span className="px-1.5 py-0.5 rounded-md bg-slate-900 border border-slate-700 font-mono font-black text-[11px] text-amber-300 shrink-0">
+                                {card.quantity}x
+                              </span>
+                              <div className="flex items-center gap-1 min-w-0">
+                                <span
+                                  className={`px-1.5 py-0.5 rounded-md text-[10px] font-bold border truncate ${
+                                    youOwnIt
+                                      ? 'bg-emerald-950/90 border-emerald-500/50 text-emerald-300'
+                                      : 'bg-slate-900 border-slate-700 text-slate-400'
+                                  }`}
+                                  title={
+                                    youOwnIt
+                                      ? 'You already own this card in your collection!'
+                                      : 'Not currently in your collection'
+                                  }
+                                >
+                                  {youOwnIt ? '✓ In Vault' : 'Missing'}
+                                </span>
+                                {canFlip && (
+                                  <button
+                                    type="button"
+                                    onClick={e => {
+                                      e.stopPropagation();
+                                      setFlippedCardKeys(prev => ({ ...prev, [flipKey]: !prev[flipKey] }));
+                                    }}
+                                    className="px-1.5 py-0.5 rounded-md bg-slate-900 hover:bg-amber-500 hover:text-slate-950 text-amber-300 border border-amber-500/40 text-[10px] font-bold cursor-pointer shrink-0"
+                                  >
+                                    🔄 Flip
+                                  </button>
+                                )}
                               </div>
-                            )}
+                            </div>
 
-                            <span className="absolute top-2 left-2 px-2 py-0.5 rounded-md bg-slate-950/90 border border-slate-700 font-mono font-black text-xs text-amber-300">
-                              {card.quantity}x
-                            </span>
-
-                            <span
-                              className={`absolute top-2 right-2 px-1.5 py-0.5 rounded-md text-[10px] font-bold border ${
-                                youOwnIt
-                                  ? 'bg-emerald-950/90 border-emerald-500/50 text-emerald-300'
-                                  : 'bg-slate-950/90 border-slate-700 text-slate-400'
-                              }`}
-                              title={
-                                youOwnIt
-                                  ? 'You already own this card in your collection!'
-                                  : 'Not currently in your collection'
-                              }
+                            <div
+                              onClick={() => {
+                                setZoomContext('deck');
+                                setZoomCardIndex(flatIdx >= 0 ? flatIdx : 0);
+                              }}
+                              className="p-1.5 rounded-xl bg-slate-900/90 border-2 border-slate-700/80 group-hover:border-amber-500/60 cursor-zoom-in transition"
                             >
-                              {youOwnIt ? '✓ In Your Vault' : 'Missing'}
-                            </span>
-
-                            {canFlip && (
-                              <button
-                                type="button"
-                                onClick={e => {
-                                  e.stopPropagation();
-                                  setFlippedCardKeys(prev => ({ ...prev, [flipKey]: !prev[flipKey] }));
-                                }}
-                                className="absolute bottom-2 right-2 px-2 py-1 rounded-lg bg-slate-950/90 hover:bg-amber-500 hover:text-slate-950 text-amber-300 border border-amber-500/40 text-[10px] font-bold cursor-pointer"
-                              >
-                                🔄 Flip
-                              </button>
-                            )}
+                              <div className="aspect-[63/88] w-full rounded-[9px] bg-slate-950 overflow-hidden">
+                                {imgUrl ? (
+                                  <img
+                                    src={imgUrl}
+                                    alt={card.name}
+                                    loading="lazy"
+                                    className="w-full h-full object-contain group-hover:scale-[1.015] transition duration-200"
+                                  />
+                                ) : (
+                                  <div className="w-full h-full flex items-center justify-center p-3 text-center text-xs text-slate-400 font-bold">
+                                    {card.name}
+                                  </div>
+                                )}
+                              </div>
+                            </div>
                           </div>
 
                           <div className="p-2.5 flex-1 flex flex-col justify-between gap-1.5 text-xs">
@@ -1125,48 +1131,60 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
                         key={item.id}
                         className="rounded-2xl bg-slate-900 border border-slate-800 overflow-hidden flex flex-col hover:border-amber-500/50 transition group"
                       >
-                        <div
-                          onClick={() => {
-                            setZoomContext('player_collection');
-                            setZoomCardIndex(idx);
-                          }}
-                          className="relative aspect-[63/88] bg-slate-950 cursor-zoom-in overflow-hidden"
-                        >
-                          {imgUrl ? (
-                            <img
-                              src={imgUrl}
-                              alt={item.name}
-                              loading="lazy"
-                              className="w-full h-full object-cover group-hover:scale-[1.03] transition duration-200"
-                            />
-                          ) : (
-                            <div className="w-full h-full flex items-center justify-center p-3 text-center text-xs text-slate-400 font-bold">
-                              {item.name}
-                            </div>
-                          )}
-
-                          <span className="absolute top-2 left-2 px-2 py-0.5 rounded-md bg-slate-950/90 border border-slate-700 font-mono font-black text-xs text-amber-300">
-                            {item.quantity}x
-                          </span>
-
-                          {item.finish !== 'nonfoil' && (
-                            <span className="absolute top-2 right-2 px-2 py-0.5 rounded-md bg-amber-500/90 text-slate-950 font-black text-[10px] uppercase">
-                              ✨ {item.finish}
+                        <div className="p-2 sm:p-2.5 bg-slate-950/90 border-b border-slate-800/80 space-y-2">
+                          <div className="flex items-center justify-between gap-1.5">
+                            <span className="px-1.5 py-0.5 rounded-md bg-slate-900 border border-slate-700 font-mono font-black text-[11px] text-amber-300">
+                              {item.quantity}x
                             </span>
-                          )}
+                            <div className="flex items-center gap-1">
+                              {item.finish !== 'nonfoil' && (
+                                <span className="px-1.5 py-0.5 rounded-md bg-amber-500/90 text-slate-950 font-black text-[10px] uppercase">
+                                  ✨ {item.finish}
+                                </span>
+                              )}
+                              {canFlip && (
+                                <button
+                                  type="button"
+                                  onClick={e => {
+                                    e.stopPropagation();
+                                    setFlippedCardKeys(prev => ({ ...prev, [flipKey]: !prev[flipKey] }));
+                                  }}
+                                  className="px-1.5 py-0.5 rounded-md bg-slate-900 hover:bg-amber-500 hover:text-slate-950 text-amber-300 border border-amber-500/40 text-[10px] font-bold cursor-pointer"
+                                >
+                                  🔄 Flip
+                                </button>
+                              )}
+                            </div>
+                          </div>
 
-                          {canFlip && (
-                            <button
-                              type="button"
-                              onClick={e => {
-                                e.stopPropagation();
-                                setFlippedCardKeys(prev => ({ ...prev, [flipKey]: !prev[flipKey] }));
-                              }}
-                              className="absolute bottom-2 right-2 px-2 py-1 rounded-lg bg-slate-950/90 hover:bg-amber-500 hover:text-slate-950 text-amber-300 border border-amber-500/40 text-[10px] font-bold cursor-pointer"
-                            >
-                              🔄 Flip
-                            </button>
-                          )}
+                          <div
+                            onClick={() => {
+                              setZoomContext('player_collection');
+                              setZoomCardIndex(idx);
+                            }}
+                            className={`p-1.5 rounded-xl bg-slate-900/90 border-2 cursor-zoom-in transition ${
+                              item.finish === 'foil'
+                                ? 'border-amber-400/70 group-hover:border-amber-300'
+                                : item.finish === 'etched'
+                                  ? 'border-purple-400/70 group-hover:border-purple-300'
+                                  : 'border-slate-700/80 group-hover:border-amber-500/60'
+                            }`}
+                          >
+                            <div className="aspect-[63/88] w-full rounded-[9px] bg-slate-950 overflow-hidden">
+                              {imgUrl ? (
+                                <img
+                                  src={imgUrl}
+                                  alt={item.name}
+                                  loading="lazy"
+                                  className="w-full h-full object-contain group-hover:scale-[1.015] transition duration-200"
+                                />
+                              ) : (
+                                <div className="w-full h-full flex items-center justify-center p-3 text-center text-xs text-slate-400 font-bold">
+                                  {item.name}
+                                </div>
+                              )}
+                            </div>
+                          </div>
                         </div>
 
                         <div className="p-3 flex-1 flex flex-col justify-between gap-2 text-xs">

@@ -29,6 +29,7 @@ import { DualPriceBadge, formatUsd } from './PriceBadge';
 import { PrintingPickerModal } from './PrintingPickerModal';
 import { KeyboardQuickAddBar } from './KeyboardQuickAddBar';
 import { GameChangerBadge } from './GameChangerBadge';
+import { RarityBadge } from './RarityBadge';
 import {
   CardZoomModal,
   getCardFaceImageUrl,
@@ -892,6 +893,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                   <tr>
                     <th className="py-2 px-3">Card</th>
                     <th className="py-2 px-3">Set / Printing</th>
+                    <th className="py-2 px-3">Rarity</th>
                     <th className="py-2 px-3">Foil State</th>
                     <th className="py-2 px-3">Binder</th>
                     <th className="py-2 px-3">Qty</th>
@@ -947,6 +949,10 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                           >
                             {item.set_code} #{item.collector_number} ▾
                           </button>
+                        </td>
+
+                        <td className="py-2 px-3 whitespace-nowrap">
+                          <RarityBadge rarity={item.rarity} size="xs" />
                         </td>
 
                         <td className="py-2 px-3 whitespace-nowrap">

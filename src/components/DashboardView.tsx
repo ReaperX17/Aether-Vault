@@ -19,6 +19,7 @@ import { DashboardData, DeckSummary } from '../types';
 import { DualPriceBadge, formatUsd } from './PriceBadge';
 import { ColorIdentityBadges, ManaCost } from './ManaCost';
 import { CardZoomModal, ZoomableCard } from './CardZoomModal';
+import { RarityBadge } from './RarityBadge';
 
 interface DashboardViewProps {
   data: DashboardData | null;
@@ -473,6 +474,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                       <span className="px-1.5 py-0.2 rounded bg-slate-800 text-amber-300 font-mono text-[10px] font-bold uppercase">
                         {item.set_code} #{item.collector_number}
                       </span>
+                      <RarityBadge rarity={item.rarity} size="xs" />
                       <span
                         className={`px-1.5 py-0.2 rounded text-[10px] font-semibold ${
                           item.finish === 'foil'

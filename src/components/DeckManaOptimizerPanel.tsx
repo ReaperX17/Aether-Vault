@@ -4,8 +4,6 @@ import {
   AlertTriangle,
   BarChart3,
   CheckCircle2,
-  ChevronDown,
-  ChevronUp,
   Dices,
   Flame,
   Info,
@@ -14,32 +12,35 @@ import {
   ShieldAlert,
   ShieldCheck,
   Sparkles,
-  TrendingUp
+  TrendingUp,
+  X
 } from 'lucide-react';
 import { DeckAnalysis, DeckCardItem, ValidationIssue } from '../types';
 import { DeckManaOptimizationReport, ManaCurveBucketDetail, DeckRolePillar } from '../deckManaAnalysis';
 import { ManaCost, ManaSymbol } from './ManaCost';
 import { GameChangerBadge } from './GameChangerBadge';
 
-interface DeckReadinessAndMiniCurveStripProps {
+interface DeckAlarmDialogModalProps {
+  isOpen: boolean;
+  deckName: string;
   deckFormat: string;
   analysis: DeckAnalysis;
-  manaReport: DeckManaOptimizationReport;
   cards: DeckCardItem[];
-  onOpenFullOptimizer: () => void;
+  onClose: () => void;
   onSelectCardZoom?: (card: DeckCardItem) => void;
+  onOpenFullOptimizer?: () => void;
 }
 
-export const DeckReadinessAndMiniCurveStrip: React.FC<DeckReadinessAndMiniCurveStripProps> = ({
+export const DeckAlarmDialogModal: React.FC<DeckAlarmDialogModalProps> = ({
+  isOpen,
+  deckName,
   deckFormat,
   analysis,
-  manaReport,
   cards,
-  onOpenFullOptimizer,
-  onSelectCardZoom
+  onClose,
+  onSelectCardZoom,
+  onOpenFullOptimizer
 }) => {
-  const [showAlarmDetails, setShowAlarmDetails] = useState(true);
-
   const errorIssues = useMemo(
     () => (analysis.issues || []).filter(i => i.type === 'error'),
     [analysis.issues]
@@ -52,36 +53,172 @@ export const DeckReadinessAndMiniCurveStrip: React.FC<DeckReadinessAndMiniCurveS
     [analysis.issues, analysis.warnings]
   );
 
-  const illegalIssues = useMemo(
-    () =>
-      errorIssues.filter(
-        i =>
-          i.category === 'Banned Card' ||
-          i.category === 'Format Legality' ||
-          i.category === 'Color Identity' ||
-          i.category === 'Restricted Limit'
-      ),
-    [errorIssues]
-  );
+  if (!isOpen) return null;
 
-  const countIssues = useMemo(
-    () =>
-      errorIssues.filter(
-        i =>
-          i.category === 'Not Enough Cards' ||
-          i.category === 'Too Many Cards' ||
-          i.category === 'Too Many Sideboard Cards' ||
-          i.category === 'Commander Required' ||
-          i.category === 'Too Many Commanders'
-      ),
-    [errorIssues]
-  );
+  function findCardForIssue(issue: ValidationIssue): DeckCardItem | undefined {
+    if (issue.scryfall_id) {
+      const byId = cards.find(c => c.scryfall_id === issue.scryfall_id);
+      if (byId) return byId;
+    }
+    if (issue.cardName) {
+      const lower = issue.cardName.toLowerCase();
+      return cards.find(c => c.name.toLowerCase() === lower);
+    }
+    return undefined;
+  }
 
-  const copyIssues = useMemo(
-    () => errorIssues.filter(i => i.category === 'Singleton Rule' || i.category === '4-Copy Limit'),
-    [errorIssues]
-  );
+  return (
+    <div
+      className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/80 backdrop-blur-sm p-4"
+      onClick={onClose}
+    >
+      <div
+        onClick={e => e.stopPropagation()}
+        className="w-full max-w-lg rounded-2xl bg-slate-900 border border-slate-700 shadow-2xl overflow-hidden flex flex-col max-h-[85vh]"
+      >
+        <div className="px-5 py-4 bg-slate-950/90 border-b border-slate-800 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            {analysis.isValid ? (
+              <div className="p-2 rounded-xl bg-emerald-500/20 border border-emerald-400/50 text-emerald-300 shrink-0">
+                <ShieldCheck className="w-5 h-5" />
+              </div>
+            ) : (
+              <div className="p-2 rounded-xl bg-rose-500/20 border border-rose-400/60 text-rose-300 shrink-0">
+                <AlertTriangle className="w-5 h-5" />
+              </div>
+            )}
+            <div className="min-w-0">
+              <h3 className="text-sm font-black text-slate-100 truncate">
+                {analysis.isValid
+                  ? `${deckName} — Good to Go`
+                  : `${deckName} — Deck Warning${errorIssues.length === 1 ? '' : 's'} (${errorIssues.length})`}
+              </h3>
+              <p className="text-[11px] text-slate-400">
+                Format: <strong className="text-amber-300 uppercase">{deckFormat}</strong> •{' '}
+                {analysis.counts.activeTotal}/{analysis.counts.targetTotal} cards
+              </p>
+            </div>
+          </div>
 
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white cursor-pointer"
+            title="Close"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="p-5 overflow-y-auto space-y-3">
+          {errorIssues.length === 0 ? (
+            <div className="p-4 rounded-xl bg-emerald-950/40 border border-emerald-500/40 text-emerald-200 text-xs flex items-start gap-2.5">
+              <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+              <div>
+                <div className="font-bold">All {deckFormat.toUpperCase()} checks passed!</div>
+                <p className="text-emerald-100/80 mt-0.5">
+                  Card count, format legality, copy limits
+                  {deckFormat === 'commander' ? ', and Commander color identity' : ''} are all valid.
+                </p>
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-2">
+              {errorIssues.map((iss, idx) => {
+                const matchedCard = findCardForIssue(iss);
+                return (
+                  <div
+                    key={`${iss.category}-${iss.cardName || idx}-${idx}`}
+                    onClick={() => {
+                      if (matchedCard && onSelectCardZoom) {
+                        onClose();
+                        onSelectCardZoom(matchedCard);
+                      }
+                    }}
+                    className={`p-3 rounded-xl bg-rose-950/40 border border-rose-500/45 flex items-start gap-2.5 text-xs transition ${
+                      matchedCard && onSelectCardZoom ? 'cursor-pointer hover:border-rose-400 hover:bg-rose-950/60' : ''
+                    }`}
+                  >
+                    <AlertOctagon className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                    <div className="min-w-0 flex-1">
+                      <div className="font-extrabold text-rose-200 flex items-center justify-between gap-2 flex-wrap">
+                        <span>{iss.category}</span>
+                        {iss.cardName && (
+                          <span className="px-1.5 py-0.5 rounded bg-rose-500/20 border border-rose-400/40 text-rose-100 text-[10px]">
+                            {iss.cardName}
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-slate-200/90 mt-1 leading-snug">{iss.message}</div>
+                      {matchedCard && onSelectCardZoom && (
+                        <div className="text-[10px] text-rose-300/90 mt-1 font-semibold">
+                          Click to inspect card →
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {softWarnings.length > 0 && (
+            <div className="space-y-1.5 pt-2 border-t border-slate-800">
+              <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                Additional Notes
+              </div>
+              {softWarnings.map((w, idx) => (
+                <div
+                  key={idx}
+                  className="p-2.5 rounded-xl bg-amber-950/35 border border-amber-500/40 text-xs flex items-start gap-2 text-amber-200"
+                >
+                  <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
+                  <div>
+                    <span className="font-bold">{w.category}:</span> {w.message}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className="px-5 py-3 bg-slate-950/80 border-t border-slate-800 flex items-center justify-between gap-2">
+          {onOpenFullOptimizer ? (
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onOpenFullOptimizer();
+              }}
+              className="px-3 py-1.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-300 font-bold text-xs cursor-pointer"
+            >
+              Open Mana & Optimizer →
+            </button>
+          ) : (
+            <span />
+          )}
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-4 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-xs cursor-pointer"
+          >
+            Close
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+interface DeckReadinessAndMiniCurveStripProps {
+  manaReport: DeckManaOptimizationReport;
+  onOpenFullOptimizer: () => void;
+}
+
+export const DeckReadinessAndMiniCurveStrip: React.FC<DeckReadinessAndMiniCurveStripProps> = ({
+  manaReport,
+  onOpenFullOptimizer
+}) => {
   const maxBucketTotal = Math.max(1, ...manaReport.buckets.map(b => b.total));
   const topDownfall = manaReport.diagnostics.find(
     d => d.severity === 'critical' || d.severity === 'warning'
@@ -98,146 +235,17 @@ export const DeckReadinessAndMiniCurveStrip: React.FC<DeckReadinessAndMiniCurveS
             ? 'bg-orange-500/20 border-orange-400/60 text-orange-300'
             : 'bg-rose-500/20 border-rose-400/60 text-rose-300';
 
-  function findCardForIssue(issue: ValidationIssue): DeckCardItem | undefined {
-    if (issue.scryfall_id) {
-      const byId = cards.find(c => c.scryfall_id === issue.scryfall_id);
-      if (byId) return byId;
-    }
-    if (issue.cardName) {
-      const lower = issue.cardName.toLowerCase();
-      return cards.find(c => c.name.toLowerCase() === lower);
-    }
-    return undefined;
-  }
+  if (manaReport.activeCardCount <= 0) return null;
 
   return (
-    <div className="space-y-3">
-      {/* 1. FORMAT LEGALITY ALARM OR GOOD-TO-GO BANNER */}
-      {analysis.isValid ? (
-        <div className="rounded-2xl bg-emerald-950/35 border border-emerald-500/45 px-4 py-3 flex flex-wrap items-center justify-between gap-3 shadow-sm">
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="p-2 rounded-xl bg-emerald-500/20 border border-emerald-400/50 text-emerald-300 shrink-0">
-              <ShieldCheck className="w-5 h-5" />
-            </div>
-            <div className="min-w-0">
-              <div className="flex items-center gap-2 flex-wrap">
-                <span className="text-sm font-black text-emerald-200 tracking-tight">
-                  Deck Is Good to Go!
-                </span>
-                <span className="px-2 py-0.5 rounded-full bg-emerald-500/25 border border-emerald-400/50 text-[10px] font-extrabold uppercase text-emerald-200">
-                  ✓ {deckFormat.toUpperCase()} Legal
-                </span>
-              </div>
-              <p className="text-xs text-emerald-100/80 mt-0.5">
-                All format checks passed — {analysis.counts.activeTotal}/{analysis.counts.targetTotal} cards, 0 illegal/banned cards, valid copy limits
-                {deckFormat === 'commander' ? ', and valid Commander color identity' : ''}.
-              </p>
-            </div>
-          </div>
-
-          {softWarnings.length > 0 && (
-            <div className="text-[11px] text-amber-200 bg-amber-950/50 border border-amber-500/40 px-2.5 py-1 rounded-lg font-semibold">
-              ℹ️ {softWarnings[0].message}
-            </div>
-          )}
-        </div>
-      ) : (
-        <div className="rounded-2xl bg-gradient-to-r from-rose-950/75 via-rose-950/50 to-amber-950/40 border-2 border-rose-500/70 p-4 space-y-3 shadow-lg shadow-rose-950/40">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-3 min-w-0">
-              <div className="relative p-2 rounded-xl bg-rose-500/25 border border-rose-400/60 text-rose-200 shrink-0">
-                <ShieldAlert className="w-5 h-5" />
-                <span className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-rose-400 animate-ping" />
-                <span className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-rose-500" />
-              </div>
-              <div className="min-w-0">
-                <div className="flex items-center gap-2 flex-wrap">
-                  <span className="text-sm font-black text-rose-100 uppercase tracking-wide">
-                    Deck Warning Alarm — Not Ready for {deckFormat.toUpperCase()}
-                  </span>
-                  <span className="px-2 py-0.5 rounded-full bg-rose-600 text-white text-[10px] font-black font-mono">
-                    {errorIssues.length} {errorIssues.length === 1 ? 'ALARM' : 'ALARMS'}
-                  </span>
-                </div>
-                <div className="flex flex-wrap items-center gap-1.5 mt-1 text-[11px]">
-                  {illegalIssues.length > 0 && (
-                    <span className="px-2 py-0.5 rounded-md bg-rose-500/25 border border-rose-400/50 text-rose-100 font-bold">
-                      🚫 {illegalIssues.length} Illegal / Off-Color Card{illegalIssues.length > 1 ? 's' : ''}
-                    </span>
-                  )}
-                  {countIssues.length > 0 && (
-                    <span className="px-2 py-0.5 rounded-md bg-amber-500/25 border border-amber-400/50 text-amber-100 font-bold">
-                      📏 {analysis.counts.activeTotal}/{analysis.counts.targetTotal} Cards ({analysis.cardCountStatus === 'over' ? 'Too Many' : 'Not Enough'})
-                    </span>
-                  )}
-                  {copyIssues.length > 0 && (
-                    <span className="px-2 py-0.5 rounded-md bg-orange-500/25 border border-orange-400/50 text-orange-100 font-bold">
-                      👯 {copyIssues.length} Copy Limit Violation{copyIssues.length > 1 ? 's' : ''}
-                    </span>
-                  )}
-                </div>
-              </div>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => setShowAlarmDetails(v => !v)}
-              className="px-3 py-1.5 rounded-xl bg-slate-950/80 hover:bg-slate-900 border border-rose-500/40 text-xs font-bold text-rose-100 flex items-center gap-1 cursor-pointer"
-            >
-              {showAlarmDetails ? (
-                <>
-                  Hide Alarms <ChevronUp className="w-3.5 h-3.5" />
-                </>
-              ) : (
-                <>
-                  Show {errorIssues.length} Alarm{errorIssues.length > 1 ? 's' : ''} <ChevronDown className="w-3.5 h-3.5" />
-                </>
-              )}
-            </button>
-          </div>
-
-          {showAlarmDetails && (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-2 pt-1 border-t border-rose-500/30">
-              {errorIssues.map((iss, idx) => {
-                const matchedCard = findCardForIssue(iss);
-                return (
-                  <div
-                    key={`${iss.category}-${iss.cardName || idx}-${idx}`}
-                    onClick={() => matchedCard && onSelectCardZoom && onSelectCardZoom(matchedCard)}
-                    className={`p-2.5 rounded-xl bg-slate-950/85 border border-rose-500/40 flex items-start gap-2 text-xs ${
-                      matchedCard && onSelectCardZoom ? 'cursor-pointer hover:border-rose-400' : ''
-                    }`}
-                  >
-                    <AlertOctagon className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
-                    <div className="min-w-0">
-                      <div className="font-extrabold text-rose-200 flex items-center gap-1.5 flex-wrap">
-                        <span>{iss.category}</span>
-                        {iss.cardName && (
-                          <span className="px-1.5 py-0.2 rounded bg-rose-500/20 text-rose-100 text-[10px]">
-                            {iss.cardName}
-                          </span>
-                        )}
-                      </div>
-                      <div className="text-slate-300 text-[11px] mt-0.5 leading-snug">{iss.message}</div>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* 2. COMPACT LIVE MANA CURVE & OPTIMIZATION SNAPSHOT STRIP */}
-      {manaReport.activeCardCount > 0 && (
-        <div className="rounded-2xl bg-slate-900/95 border border-slate-800 p-4 grid grid-cols-1 lg:grid-cols-12 gap-4 items-center">
-          {/* Left: Mini Bar Chart (5 cols) */}
-          <div className="lg:col-span-5 space-y-1.5">
-            <div className="flex items-center justify-between text-xs">
-              <span className="font-bold text-slate-200 flex items-center gap-1.5">
-                <BarChart3 className="w-3.5 h-3.5 text-amber-400" />
-                Live Mana Curve
-              </span>
+    <div className="rounded-2xl bg-slate-900/95 border border-slate-800 p-4 grid grid-cols-1 lg:grid-cols-12 gap-4 items-center">
+      {/* Left: Mini Bar Chart (5 cols) */}
+      <div className="lg:col-span-5 space-y-1.5">
+        <div className="flex items-center justify-between text-xs">
+          <span className="font-bold text-slate-200 flex items-center gap-1.5">
+            <BarChart3 className="w-3.5 h-3.5 text-amber-400" />
+            Live Mana Curve
+          </span>
               <span className="text-[11px] text-slate-400 font-mono">
                 Avg MV: <strong className="text-amber-300">{manaReport.avgMvNoLands}</strong> • Peak:{' '}
                 <strong className="text-slate-200">{manaReport.peakBucket} MV</strong>
@@ -335,8 +343,6 @@ export const DeckReadinessAndMiniCurveStrip: React.FC<DeckReadinessAndMiniCurveS
             </button>
           </div>
         </div>
-      )}
-    </div>
   );
 };
 

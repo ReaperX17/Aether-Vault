@@ -53,7 +53,11 @@ import {
 import { applyForcedBuylistToDeckDetail, setCardForcedOnBuylist } from '../forcedBuylist';
 import { evaluateDeckBracketAndSalt, getSingleCardBracketBadges } from '../deckBracketAndSalt';
 import { analyzeDeckManaAndOptimization } from '../deckManaAnalysis';
-import { DeckManaOptimizerPanel, DeckReadinessAndMiniCurveStrip } from './DeckManaOptimizerPanel';
+import {
+  DeckAlarmDialogModal,
+  DeckManaOptimizerPanel,
+  DeckReadinessAndMiniCurveStrip
+} from './DeckManaOptimizerPanel';
 import { GameChangerBadge, GameChangerIcon } from './GameChangerBadge';
 
 interface DecksViewProps {
@@ -91,6 +95,7 @@ export const DecksView: React.FC<DecksViewProps> = ({
   const [printingPickerCard, setPrintingPickerCard] = useState<DeckCardItem | null>(null);
   const [zoomedDeckCard, setZoomedDeckCard] = useState<ZoomableCard | null>(null);
   const [flippedDeckCardIds, setFlippedDeckCardIds] = useState<Set<number>>(new Set());
+  const [showAlarmDialog, setShowAlarmDialog] = useState<boolean>(false);
 
   function toggleFlipDeckCard(id: number, e?: React.MouseEvent) {
     if (e) e.stopPropagation();
@@ -182,6 +187,7 @@ export const DecksView: React.FC<DecksViewProps> = ({
   useEffect(() => {
     setSelectedCardRowIds(new Set());
     setConfirmInsideAction(null);
+    setShowAlarmDialog(false);
     if (selectedDeckId) {
       loadDeckDetail(selectedDeckId, !deckDetail || deckDetail.deck?.id !== selectedDeckId);
     } else {
@@ -1750,27 +1756,24 @@ export const DecksView: React.FC<DecksViewProps> = ({
                 {d.format}
               </span>
               {d.isValid ? (
-                <span className="px-2 py-0.5 rounded-md bg-emerald-950/95 border border-emerald-400/60 text-[10px] font-extrabold text-emerald-300 inline-flex items-center gap-1">
+                <span
+                  className="px-2 py-0.5 rounded-md bg-emerald-950/95 border border-emerald-400/60 text-[10px] font-extrabold text-emerald-300 inline-flex items-center gap-1"
+                  title={`All ${d.format.toUpperCase()} checks passed`}
+                >
                   <ShieldCheck className="w-3 h-3" />
                   Good to Go
                 </span>
               ) : (
                 <span
-                  className={`px-2 py-0.5 rounded-md border text-[10px] font-extrabold inline-flex items-center gap-1 ${
-                    (d.illegalCardCount || 0) > 0 || d.cardCountStatus === 'over'
-                      ? 'bg-rose-950/95 border-rose-500/70 text-rose-200'
-                      : 'bg-amber-950/95 border-amber-500/60 text-amber-200'
-                  }`}
+                  className="px-1.5 py-0.5 rounded-md bg-rose-950/95 border border-rose-500/75 text-[10px] font-extrabold text-rose-200 inline-flex items-center gap-1"
                   title={
                     (d.illegalCardCount || 0) > 0
-                      ? `${d.illegalCardCount} illegal or off-color card(s) for ${d.format.toUpperCase()}`
-                      : `${d.counts.activeTotal}/${d.counts.targetTotal} cards (${d.errorCount || d.issueCount} alarm(s))`
+                      ? `${d.illegalCardCount} illegal or off-color card(s) for ${d.format.toUpperCase()} (${d.errorCount || d.issueCount} total issue(s))`
+                      : `${d.counts.activeTotal}/${d.counts.targetTotal} cards (${d.errorCount || d.issueCount} issue(s))`
                   }
                 >
-                  <ShieldAlert className="w-3 h-3" />
-                  {(d.illegalCardCount || 0) > 0
-                    ? `${d.illegalCardCount} Illegal`
-                    : `${d.counts.activeTotal}/${d.counts.targetTotal} Cards`}
+                  <AlertTriangle className="w-3 h-3 text-rose-400" />
+                  <span>{d.errorCount || d.issueCount}</span>
                 </span>
               )}
             </div>
@@ -3510,35 +3513,30 @@ export const DecksView: React.FC<DecksViewProps> = ({
                 <option value="pauper" className="bg-slate-900 text-slate-100">PAUPER</option>
                 <option value="freeform" className="bg-slate-900 text-slate-100">FREEFORM</option>
               </select>
-              <button
-                type="button"
-                onClick={() => setActiveSubTab('analytics')}
-                className={`px-2.5 py-1 rounded-lg border text-xs font-extrabold inline-flex items-center gap-1.5 transition cursor-pointer ${
-                  analysis.isValid
-                    ? 'bg-emerald-500/20 hover:bg-emerald-500/30 border-emerald-400/50 text-emerald-300'
-                    : 'bg-rose-600/25 hover:bg-rose-600/35 border-rose-400/70 text-rose-200'
-                }`}
-                title={
-                  analysis.isValid
-                    ? `All ${deck.format.toUpperCase()} legality & deck-size checks passed`
-                    : `${issues.filter(i => i.type === 'error').length} deck warning alarm(s) — click to inspect`
-                }
-              >
-                {analysis.isValid ? (
-                  <>
-                    <ShieldCheck className="w-3.5 h-3.5" />
-                    <span>Good to Go</span>
-                  </>
-                ) : (
-                  <>
-                    <ShieldAlert className="w-3.5 h-3.5" />
-                    <span>
-                      {issues.filter(i => i.type === 'error').length}{' '}
-                      {issues.filter(i => i.type === 'error').length === 1 ? 'Alarm' : 'Alarms'}
-                    </span>
-                  </>
-                )}
-              </button>
+              {analysis.isValid ? (
+                <button
+                  type="button"
+                  onClick={() => setShowAlarmDialog(true)}
+                  className="px-2 py-1 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/50 text-emerald-300 text-xs font-extrabold inline-flex items-center gap-1 transition cursor-pointer"
+                  title={`All ${deck.format.toUpperCase()} legality & deck-size checks passed`}
+                >
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  <span>Good to Go</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setShowAlarmDialog(true)}
+                  className="relative px-2 py-1 rounded-lg bg-rose-600/25 hover:bg-rose-600/40 border border-rose-400/75 text-rose-200 text-xs font-extrabold inline-flex items-center gap-1 transition cursor-pointer"
+                  title={`${issues.filter(i => i.type === 'error').length} deck warning(s) — click to see issues`}
+                  aria-label="View deck warning issues"
+                >
+                  <AlertTriangle className="w-3.5 h-3.5 text-rose-300" />
+                  <span className="font-mono text-[11px]">{issues.filter(i => i.type === 'error').length}</span>
+                  <span className="absolute -top-1 -right-1 w-2 h-2 rounded-full bg-rose-400 animate-ping" />
+                  <span className="absolute -top-1 -right-1 w-2 h-2 rounded-full bg-rose-500" />
+                </button>
+              )}
               <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-950/80 border border-slate-700 text-xs text-slate-300">
                 <Folder className="w-3.5 h-3.5 text-amber-400" />
                 <select
@@ -3943,12 +3941,8 @@ export const DecksView: React.FC<DecksViewProps> = ({
         <div className="space-y-6">
           {manaReport && (
             <DeckReadinessAndMiniCurveStrip
-              deckFormat={deck.format || 'commander'}
-              analysis={analysis}
               manaReport={manaReport}
-              cards={cards}
               onOpenFullOptimizer={() => setActiveSubTab('analytics')}
-              onSelectCardZoom={c => setZoomedDeckCard(c)}
             />
           )}
           {renderQuickAddBuylistBar(false)}
@@ -4338,17 +4332,18 @@ export const DecksView: React.FC<DecksViewProps> = ({
                                     </button>
                                   )}
 
-                                  {/* Format Legality / Color Identity / Copy Limit Alarm Badges */}
-                                  {cardAlarms.map((alarm, aIdx) => (
-                                    <span
-                                      key={`alarm-${aIdx}`}
-                                      className="px-1.5 py-0.5 rounded bg-rose-600/30 border border-rose-400/70 text-rose-100 text-[10px] font-extrabold inline-flex items-center gap-1"
-                                      title={alarm.message}
+                                  {/* Compact Clickable Format Warning Symbol on Offending Cards */}
+                                  {cardAlarms.length > 0 && (
+                                    <button
+                                      type="button"
+                                      onClick={() => setShowAlarmDialog(true)}
+                                      className="px-1.5 py-0.5 rounded bg-rose-600/30 hover:bg-rose-600/50 border border-rose-400/70 text-rose-100 text-[10px] font-extrabold inline-flex items-center gap-1 cursor-pointer transition"
+                                      title={`${cardAlarms.map(a => a.message).join(' • ')} (Click to view all deck issues)`}
                                     >
-                                      <AlertOctagon className="w-3 h-3 text-rose-300 shrink-0" />
-                                      <span>{alarm.category}</span>
-                                    </span>
-                                  ))}
+                                      <AlertTriangle className="w-3 h-3 text-rose-300 shrink-0" />
+                                      <span>{cardAlarms[0].category}</span>
+                                    </button>
+                                  )}
 
                                   {/* Official WotC Game Changer / Fast Mana / MLD / High-Salt Badges */}
                                   {(() => {
@@ -5010,6 +5005,16 @@ export const DecksView: React.FC<DecksViewProps> = ({
 
       {renderPasteDeckModal()}
       {renderFolderPromptModal()}
+      <DeckAlarmDialogModal
+        isOpen={showAlarmDialog}
+        deckName={deck.name}
+        deckFormat={deck.format || 'commander'}
+        analysis={analysis}
+        cards={cards}
+        onClose={() => setShowAlarmDialog(false)}
+        onSelectCardZoom={c => setZoomedDeckCard(c)}
+        onOpenFullOptimizer={() => setActiveSubTab('analytics')}
+      />
     </div>
   );
 };

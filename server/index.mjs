@@ -611,7 +611,7 @@ function getDeckCardsEnriched(deckId) {
   `).all(numId);
 
   const cards = rows.map(r => {
-    const card = hydrateCardRow(r);
+    const card = hydrateCardRow(r, { includeLegalities: true });
     const unit = getCardUnitPrice(card, card.finish);
     return {
       ...card,
@@ -2339,7 +2339,14 @@ async function handleApi(req, res, url) {
           ownership: analysis.ownership,
           valuation: analysis.valuation,
           isValid: analysis.isValid,
-          issueCount: analysis.issues.length
+          issueCount: analysis.issues.length,
+          errorCount: analysis.errorCount ?? analysis.issues.filter(i => i.type === 'error').length,
+          warningCount: analysis.warningCount ?? analysis.warnings.length,
+          illegalCardCount: analysis.illegalCardCount ?? 0,
+          cardCountStatus: analysis.cardCountStatus ?? 'ok',
+          avgCmc: analysis.stats.avgCmc,
+          manaCurve: analysis.stats.manaCurve,
+          total_cards: analysis.counts.activeTotal + analysis.counts.sideboard
         };
       });
 

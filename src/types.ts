@@ -38,6 +38,7 @@ export interface MtgCard {
   toughness?: string | null;
   keywords: string[];
   owned_qty?: number;
+  game_changer?: boolean;
 }
 
 export interface DeckAllocationRef {
@@ -91,6 +92,7 @@ export interface ValidationIssue {
   type: 'error' | 'warning';
   category: string;
   cardName?: string;
+  scryfall_id?: string;
   message: string;
 }
 
@@ -119,6 +121,10 @@ export interface MissingCardEntry {
 
 export interface DeckAnalysis {
   isValid: boolean;
+  errorCount?: number;
+  warningCount?: number;
+  illegalCardCount?: number;
+  cardCountStatus?: 'ok' | 'under' | 'over';
   issues: ValidationIssue[];
   warnings: ValidationIssue[];
   counts: {
@@ -169,6 +175,13 @@ export interface DeckSummary {
   valuation: DeckAnalysis['valuation'];
   isValid: boolean;
   issueCount: number;
+  errorCount?: number;
+  warningCount?: number;
+  illegalCardCount?: number;
+  cardCountStatus?: 'ok' | 'under' | 'over';
+  avgCmc?: number;
+  manaCurve?: Record<string, number>;
+  total_cards?: number;
   updated_at: string;
 }
 

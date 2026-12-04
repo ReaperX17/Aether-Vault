@@ -74,6 +74,10 @@ export const OFFICIAL_WOTC_GAME_CHANGERS: Record<
     category: '1-Mana Instant Tutor',
     reason: 'Finds any artifact or enchantment combo piece or lock piece for 1 mana at instant speed.'
   },
+  farewell: {
+    category: 'Total Exile Sweeper',
+    reason: 'Modal mass exile of artifacts, creatures, enchantments, and graveyards that resets entire tables.'
+  },
   humility: {
     category: 'Board Lock',
     reason: 'Blanks all creature text boxes and sets all creatures to 1/1, neutralizing creature decks.'
@@ -182,6 +186,10 @@ export const OFFICIAL_WOTC_GAME_CHANGERS: Record<
     category: 'Tutor Theft & Lock',
     reason: 'Flash creature that hijacks opponents’ library searches and steals their tutored cards.'
   },
+  'orcish bowmasters': {
+    category: 'Draw Punisher & Flash Engine',
+    reason: '2-mana Flash punisher that pings creatures/players and builds an Army off every extra card opponents draw.'
+  },
   'tergrid, god of fright': {
     category: 'Sacrifice & Discard Theft',
     reason: 'Puts every permanent opponents sacrifice or discard directly onto your battlefield.'
@@ -214,6 +222,10 @@ export const OFFICIAL_WOTC_GAME_CHANGERS: Record<
   },
 
   // Green
+  biorhythm: {
+    category: 'Instant Life-Total Reset',
+    reason: 'Sets every player’s life total to the number of creatures they control, eliminating creatureless opponents on the spot.'
+  },
   'crop rotation': {
     category: 'Instant Utility Land Tutor',
     reason: 'Finds Gaea’s Cradle, Ancient Tomb, Glacial Chasm, or Field of the Dead at instant speed for 1 mana.'
@@ -252,6 +264,10 @@ export const OFFICIAL_WOTC_GAME_CHANGERS: Record<
   },
 
   // Multicolor
+  'aura shards': {
+    category: 'Repeatable Artifact/Enchantment Lock',
+    reason: 'Turns every creature ETB into free artifact or enchantment destruction, locking out mana rocks and engines.'
+  },
   'coalition victory': {
     category: 'Alternate Win Condition',
     reason: 'Wins the game on resolution if you control all basic land types and a 5-color Commander.'
@@ -1140,9 +1156,11 @@ export function getSingleCardBracketBadges(card: {
   name?: string;
   oracle_text?: string;
   type_line?: string;
+  game_changer?: boolean;
 }): {
   isGameChanger: boolean;
   gameChangerCategory?: string;
+  gameChangerReason?: string;
   isFastMana: boolean;
   isMld: boolean;
   isExtraTurn: boolean;
@@ -1155,7 +1173,15 @@ export function getSingleCardBracketBadges(card: {
   const front = lower.includes('//') ? lower.split('//')[0].trim() : lower;
   const ot = (card.oracle_text || '').toLowerCase();
 
-  const gc = OFFICIAL_WOTC_GAME_CHANGERS[lower] || OFFICIAL_WOTC_GAME_CHANGERS[front];
+  const gcEntry = OFFICIAL_WOTC_GAME_CHANGERS[lower] || OFFICIAL_WOTC_GAME_CHANGERS[front];
+  const gc =
+    gcEntry ||
+    (card.game_changer
+      ? {
+          category: 'Official Game Changer',
+          reason: 'Flagged on the official Wizards of the Coast Commander Game Changers list.'
+        }
+      : undefined);
   const isFastMana = Boolean(FAST_MANA_CATALOG[lower] || FAST_MANA_CATALOG[front]);
   const isMld = Boolean(MLD_CATALOG[lower] || MLD_CATALOG[front]);
   const isExtraTurn =
@@ -1223,6 +1249,7 @@ export function getSingleCardBracketBadges(card: {
   return {
     isGameChanger: Boolean(gc),
     gameChangerCategory: gc?.category,
+    gameChangerReason: gc?.reason,
     isFastMana,
     isMld,
     isExtraTurn,
@@ -1268,7 +1295,15 @@ export function evaluateDeckBracketAndSalt(
     const ot = (card.oracle_text || '').toLowerCase();
     const qty = Math.max(1, Number(card.quantity || 1));
 
-    const gc = OFFICIAL_WOTC_GAME_CHANGERS[lower] || OFFICIAL_WOTC_GAME_CHANGERS[front];
+    const gc =
+      OFFICIAL_WOTC_GAME_CHANGERS[lower] ||
+      OFFICIAL_WOTC_GAME_CHANGERS[front] ||
+      (card.game_changer
+        ? {
+            category: 'Official Game Changer',
+            reason: 'Flagged on the official Wizards of the Coast Commander Game Changers list.'
+          }
+        : undefined);
     if (gc) {
       gameChangers.push({
         name: card.name,

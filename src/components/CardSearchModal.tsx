@@ -6,6 +6,7 @@ import { DualPriceBadge } from './PriceBadge';
 import { PrintingPickerModal } from './PrintingPickerModal';
 import { setCardForcedOnBuylist } from '../forcedBuylist';
 import { getCommanderOrBackgroundRole } from './CardZoomModal';
+import { GameChangerBadge } from './GameChangerBadge';
 
 interface CardSearchModalProps {
   isOpen: boolean;
@@ -380,6 +381,7 @@ export const CardSearchModal: React.FC<CardSearchModalProps> = ({
                           <span className="px-1.5 py-0.5 rounded-md bg-slate-900 border border-slate-700 text-[10px] font-mono font-bold text-amber-300 uppercase">
                             {card.set_code} #{card.collector_number}
                           </span>
+                          <GameChangerBadge card={card} variant="symbol" />
                           {(card.owned_qty ?? 0) > 0 && (
                             <span className="px-1.5 py-0.5 rounded-md bg-emerald-950/90 border border-emerald-500/50 text-[10px] font-semibold text-emerald-300">
                               In Vault: {card.owned_qty}

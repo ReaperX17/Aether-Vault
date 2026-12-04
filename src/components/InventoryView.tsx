@@ -28,6 +28,7 @@ import { ManaCost, ManaSymbol } from './ManaCost';
 import { DualPriceBadge, formatUsd } from './PriceBadge';
 import { PrintingPickerModal } from './PrintingPickerModal';
 import { KeyboardQuickAddBar } from './KeyboardQuickAddBar';
+import { GameChangerBadge } from './GameChangerBadge';
 import {
   CardZoomModal,
   getCardFaceImageUrl,
@@ -1965,6 +1966,8 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                           ✨ {item.finish}
                         </span>
                       )}
+
+                      <GameChangerBadge card={item} variant="symbol" />
                     </div>
 
                     <div className="flex items-center gap-1 shrink-0">
@@ -2380,8 +2383,9 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                             />
                           )}
                           <div>
-                            <div className="font-bold text-slate-100 group-hover/zoom:text-amber-300 text-sm transition">
-                              {item.name}
+                            <div className="font-bold text-slate-100 group-hover/zoom:text-amber-300 text-sm transition flex items-center gap-1.5 flex-wrap">
+                              <span>{item.name}</span>
+                              <GameChangerBadge card={item} variant="symbol" />
                             </div>
                             <div className="text-[11px] text-slate-400">{item.type_line}</div>
                           </div>

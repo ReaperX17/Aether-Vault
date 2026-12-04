@@ -4,11 +4,24 @@ const BASIC_LANDS = new Set([
   'snow-covered mountain', 'snow-covered forest'
 ]);
 
+export function getSpecialCopyLimit(name = '', oracleText = '') {
+  const lower = String(name || '').toLowerCase();
+  if (BASIC_LANDS.has(lower)) return Infinity;
+  const ot = String(oracleText || '');
+  if (ot.includes('A deck can have any number of cards named')) return Infinity;
+  const upToMatch = ot.match(/A deck can have up to (seven|nine|\d+) cards named/i);
+  if (upToMatch) {
+    const token = upToMatch[1].toLowerCase();
+    if (token === 'seven') return 7;
+    if (token === 'nine') return 9;
+    const num = parseInt(token, 10);
+    if (!Number.isNaN(num) && num > 0) return num;
+  }
+  return null;
+}
+
 export function isRelentlessCard(name = '', oracleText = '') {
-  if (BASIC_LANDS.has(name.toLowerCase())) return true;
-  if (oracleText.includes('A deck can have any number of cards named')) return true;
-  if (oracleText.includes('A deck can have up to')) return true;
-  return false;
+  return getSpecialCopyLimit(name, oracleText) !== null;
 }
 
 export function getCardUnitPrice(card, finish = 'nonfoil') {
@@ -263,6 +276,7 @@ export function analyzeAndValidateDeck(deck, deckCards, inventoryRows, allDeckUs
   const activeTotalCards = format === 'commander' ? (commanderCount + mainboardCount) : mainboardCount;
 
   // Format card count rules
+  let cardCountStatus = 'ok';
   if (format === 'commander') {
     if (commanderCount === 0) {
       issues.push({
@@ -273,32 +287,81 @@ export function analyzeAndValidateDeck(deck, deckCards, inventoryRows, allDeckUs
     } else if (commanderCount > 2) {
       issues.push({
         type: 'error',
-        category: 'Commander Limit',
-        message: `Deck has ${commanderCount} cards in the Commander zone (max 1, or 2 with Partner/Background).`
+        category: 'Too Many Commanders',
+        message: `Deck has ${commanderCount} cards in the Commander zone (max 1, or 2 with Partner / Background / Doctor's Companion).`
+      });
+    } else if (commanderCount === 2) {
+      const hasPartnerOrBg = commanders.some(c => {
+        const ot = String(c.oracle_text || '').toLowerCase();
+        const tl = String(c.type_line || '').toLowerCase();
+        return (
+          ot.includes('partner') ||
+          ot.includes('choose a background') ||
+          ot.includes('friends forever') ||
+          ot.includes("doctor's companion") ||
+          tl.includes('background')
+        );
+      });
+      if (!hasPartnerOrBg) {
+        warnings.push({
+          type: 'warning',
+          category: 'Partner Pairing Check',
+          message: '2 Commanders assigned, but neither card has Partner, Choose a Background, Friends Forever, or Doctor’s Companion.'
+        });
+      }
+    }
+    if (activeTotalCards < 100) {
+      cardCountStatus = 'under';
+      issues.push({
+        type: 'error',
+        category: 'Not Enough Cards',
+        message: `Commander decks require exactly 100 cards including Commander(s). Currently ${activeTotalCards}/100 (${100 - activeTotalCards} card${100 - activeTotalCards === 1 ? '' : 's'} short).`
+      });
+    } else if (activeTotalCards > 100) {
+      cardCountStatus = 'over';
+      issues.push({
+        type: 'error',
+        category: 'Too Many Cards',
+        message: `Commander decks cannot exceed 100 cards including Commander(s). Currently ${activeTotalCards}/100 (${activeTotalCards - 100} card${activeTotalCards - 100 === 1 ? '' : 's'} over limit).`
       });
     }
-    if (activeTotalCards !== 100) {
-      issues.push({
-        type: activeTotalCards > 100 ? 'error' : 'warning',
-        category: 'Deck Size (100 Cards)',
-        message: `Commander decks require exactly 100 cards including Commander(s). Currently at ${activeTotalCards}/100 (${100 - activeTotalCards > 0 ? `${100 - activeTotalCards} slots remaining` : `${activeTotalCards - 100} over limit`}).`
+    if (sideboardCount > 0) {
+      warnings.push({
+        type: 'warning',
+        category: 'Commander Sideboard',
+        message: `Commander does not use an official sideboard (${sideboardCount} card${sideboardCount === 1 ? '' : 's'} currently in Sideboard — consider moving them to Considering).`
       });
     }
   } else if (['standard', 'pioneer', 'modern', 'legacy', 'pauper'].includes(format)) {
     if (mainboardCount < 60) {
+      cardCountStatus = 'under';
       issues.push({
+        type: 'error',
+        category: 'Not Enough Cards',
+        message: `${format.toUpperCase()} mainboard requires at least 60 cards. Currently ${mainboardCount}/60 (${60 - mainboardCount} card${60 - mainboardCount === 1 ? '' : 's'} short).`
+      });
+    } else if (mainboardCount > 60) {
+      warnings.push({
         type: 'warning',
-        category: 'Minimum 60 Cards',
-        message: `${format.toUpperCase()} mainboard requires at least 60 cards (currently ${mainboardCount}/60).`
+        category: 'Above 60 Cards',
+        message: `Mainboard has ${mainboardCount} cards. While legal in ${format.toUpperCase()}, trimming to 60 maximizes draw consistency.`
       });
     }
     if (sideboardCount > 15) {
+      cardCountStatus = cardCountStatus === 'ok' ? 'over' : cardCountStatus;
       issues.push({
         type: 'error',
-        category: 'Sideboard Limit',
-        message: `Sideboard cannot exceed 15 cards (currently ${sideboardCount}/15).`
+        category: 'Too Many Sideboard Cards',
+        message: `Sideboard cannot exceed 15 cards (currently ${sideboardCount}/15 — ${sideboardCount - 15} over limit).`
       });
     }
+  } else if (activeTotalCards === 0) {
+    cardCountStatus = 'under';
+    warnings.push({
+      type: 'warning',
+      category: 'Empty Deck',
+      message: 'Add cards to start building and analyzing this deck.'
+    });
   }
 
   // Track copy counts, legality, color identity, and ownership
@@ -421,23 +484,35 @@ export function analyzeAndValidateDeck(deck, deckCards, inventoryRows, allDeckUs
       if (status && status !== 'legal' && status !== 'restricted') {
         issues.push({
           type: 'error',
-          category: 'Format Legality',
+          category: status === 'banned' ? 'Banned Card' : 'Format Legality',
           cardName: dc.name,
+          scryfall_id: dc.scryfall_id,
           message: `${dc.name} is ${status === 'banned' ? 'BANNED' : 'not legal'} in ${format.toUpperCase()}.`
+        });
+      } else if (status === 'restricted' && qty > 1) {
+        issues.push({
+          type: 'error',
+          category: 'Restricted Limit',
+          cardName: dc.name,
+          scryfall_id: dc.scryfall_id,
+          message: `${dc.name} is RESTRICTED to 1 copy in ${format.toUpperCase()} (currently ${qty}).`
         });
       }
     }
 
-    // Commander color identity check
-    if (format === 'commander' && commanderIdentitySet.size > 0 && dc.board !== 'commander') {
+    // Commander color identity check (also enforces colorless commanders!)
+    const hasDefinedCommanderIdentity = commanders.length > 0 || commanderIdentitySet.size > 0;
+    if (format === 'commander' && hasDefinedCommanderIdentity && dc.board !== 'commander') {
       const cardCI = dc.color_identity || [];
       const illegalColors = cardCI.filter(c => !commanderIdentitySet.has(c));
       if (illegalColors.length > 0) {
+        const cmdLabel = commanderIdentitySet.size > 0 ? Array.from(commanderIdentitySet).join('') : 'Colorless';
         issues.push({
           type: 'error',
           category: 'Color Identity',
           cardName: dc.name,
-          message: `${dc.name} has color identity [${cardCI.join('')}] outside your Commander's identity [${Array.from(commanderIdentitySet).join('')}].`
+          scryfall_id: dc.scryfall_id,
+          message: `${dc.name} has color identity [${cardCI.join('')}] outside your Commander's identity [${cmdLabel}].`
         });
       }
     }
@@ -500,15 +575,18 @@ export function analyzeAndValidateDeck(deck, deckCards, inventoryRows, allDeckUs
   }
 
   // Copy limit check
-  const maxCopies = format === 'commander' ? 1 : format === 'freeform' ? 999 : 4;
+  const defaultMaxCopies = format === 'commander' ? 1 : format === 'freeform' ? 999 : 4;
   for (const [lowerName, totalCount] of nameCounts.entries()) {
     const ref = nameCardRef.get(lowerName);
-    if (totalCount > maxCopies && !isRelentlessCard(ref.name, ref.oracle_text)) {
+    const specialLimit = getSpecialCopyLimit(ref.name, ref.oracle_text);
+    const effectiveMax = specialLimit !== null ? specialLimit : defaultMaxCopies;
+    if (totalCount > effectiveMax) {
       issues.push({
         type: 'error',
         category: format === 'commander' ? 'Singleton Rule' : '4-Copy Limit',
         cardName: ref.name,
-        message: `${ref.name} has ${totalCount} copies in deck (max ${maxCopies} allowed in ${format.toUpperCase()}).`
+        scryfall_id: ref.scryfall_id,
+        message: `${ref.name} has ${totalCount} copies in deck (max ${effectiveMax} allowed in ${format.toUpperCase()}).`
       });
     }
   }
@@ -521,8 +599,21 @@ export function analyzeAndValidateDeck(deck, deckCards, inventoryRows, allDeckUs
     dc.missing_qty = Math.max(0, dc.quantity - dc.owned_qty);
   }
 
+  const errorIssues = issues.filter(i => i.type === 'error');
+  const illegalCardCount = errorIssues.filter(
+    i =>
+      i.category === 'Banned Card' ||
+      i.category === 'Format Legality' ||
+      i.category === 'Color Identity' ||
+      i.category === 'Restricted Limit'
+  ).length;
+
   return {
-    isValid: issues.filter(i => i.type === 'error').length === 0,
+    isValid: errorIssues.length === 0 && activeTotalCards > 0,
+    errorCount: errorIssues.length,
+    warningCount: warnings.length + issues.filter(i => i.type === 'warning').length,
+    illegalCardCount,
+    cardCountStatus,
     issues,
     warnings,
     counts: {

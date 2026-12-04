@@ -13,6 +13,8 @@ import { BoardType, ConditionType, FinishType, MtgCard } from '../types';
 import { ManaCost } from './ManaCost';
 import { formatUsd } from './PriceBadge';
 import { getCommanderOrBackgroundRole } from './CardZoomModal';
+import { GameChangerBadge } from './GameChangerBadge';
+import { getSingleCardBracketBadges } from '../deckBracketAndSalt';
 
 interface KeyboardQuickAddBarProps {
   mode: 'inventory' | 'deck';
@@ -395,6 +397,10 @@ export const KeyboardQuickAddBar: React.FC<KeyboardQuickAddBarProps> = ({
     setSubmitting(true);
     const finishLabel = fin === 'foil' ? '✨ Foil' : fin === 'etched' ? '🌟 Etched Foil' : 'Non-Foil';
     const setLabel = `${(cardToAdd.set_code || '').toUpperCase()} #${cardToAdd.collector_number}`;
+    const gcInfo = getSingleCardBracketBadges(cardToAdd);
+    const gcSuffix = gcInfo.isGameChanger
+      ? ` — ⚡ GAME CHANGER (${gcInfo.gameChangerCategory || 'Official WotC List'})`
+      : '';
 
     try {
       if (mode === 'inventory' && onAddInventoryCard) {
@@ -406,7 +412,7 @@ export const KeyboardQuickAddBar: React.FC<KeyboardQuickAddBarProps> = ({
           location
         });
         setLastAddedBanner(
-          `✓ Added ${qtyToCommit}x ${cardToAdd.name} [${setLabel} - ${cardToAdd.set_name || ''}] (${finishLabel}) to ${location}`
+          `✓ Added ${qtyToCommit}x ${cardToAdd.name} [${setLabel} - ${cardToAdd.set_name || ''}] (${finishLabel}) to ${location}${gcSuffix}`
         );
       } else if (mode === 'deck' && onAddDeckCard) {
         await onAddDeckCard({
@@ -417,11 +423,12 @@ export const KeyboardQuickAddBar: React.FC<KeyboardQuickAddBarProps> = ({
           forceBuy
         });
         setLastAddedBanner(
-          boardToUse === 'commander'
+          (boardToUse === 'commander'
             ? `👑 Set ${cardToAdd.name} [${setLabel}] (${finishLabel}) as Commander of ${deckName || 'Deck'}!`
             : forceBuy
               ? `🛒 Added ${qtyToCommit}x ${cardToAdd.name} [${setLabel}] (${finishLabel}) to ${deckName || 'Deck'} Buy List!`
-              : `✓ Added ${qtyToCommit}x ${cardToAdd.name} [${setLabel}] (${finishLabel}) to ${deckName || 'Deck'}!`
+              : `✓ Added ${qtyToCommit}x ${cardToAdd.name} [${setLabel}] (${finishLabel}) to ${deckName || 'Deck'}!`) +
+            gcSuffix
         );
       }
 
@@ -686,6 +693,7 @@ export const KeyboardQuickAddBar: React.FC<KeyboardQuickAddBarProps> = ({
                         />
                       )}
                       <span className="truncate">{card.name}</span>
+                      <GameChangerBadge card={card} variant="symbol" />
                       <ManaCost cost={card.mana_cost} size="sm" />
                     </div>
                     <div className="flex items-center gap-1.5 shrink-0">
@@ -1010,12 +1018,26 @@ export const KeyboardQuickAddBar: React.FC<KeyboardQuickAddBarProps> = ({
 
       {/* Last Added Confirmation Banner */}
       {lastAddedBanner && (
-        <div className="px-3.5 py-2 rounded-xl bg-emerald-950/60 border border-emerald-500/40 text-emerald-200 text-xs font-semibold flex items-center justify-between gap-2">
+        <div
+          className={`px-3.5 py-2 rounded-xl border text-xs font-semibold flex items-center justify-between gap-2 ${
+            lastAddedBanner.includes('GAME CHANGER')
+              ? 'bg-amber-950/65 border-amber-400/70 text-amber-100'
+              : 'bg-emerald-950/60 border-emerald-500/40 text-emerald-200'
+          }`}
+        >
           <div className="flex items-center gap-2">
-            <Check className="w-4 h-4 text-emerald-400 shrink-0" />
+            <Check
+              className={`w-4 h-4 shrink-0 ${
+                lastAddedBanner.includes('GAME CHANGER') ? 'text-amber-300' : 'text-emerald-400'
+              }`}
+            />
             <span>{lastAddedBanner}</span>
           </div>
-          <span className="text-[11px] text-emerald-400/80 font-mono">
+          <span
+            className={`text-[11px] font-mono shrink-0 ${
+              lastAddedBanner.includes('GAME CHANGER') ? 'text-amber-300/90' : 'text-emerald-400/80'
+            }`}
+          >
             Ready — type next card name!
           </span>
         </div>

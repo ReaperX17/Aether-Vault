@@ -144,7 +144,8 @@ export function normalizeScryfallCard(raw) {
     produced_mana: raw.produced_mana || [],
     power: raw.power || (face0 && face0.power) || null,
     toughness: raw.toughness || (face0 && face0.toughness) || null,
-    keywords: raw.keywords || []
+    keywords: raw.keywords || [],
+    game_changer: Boolean(raw.game_changer)
   };
 }
 
@@ -850,8 +851,9 @@ export async function syncCardKingdomPricelist() {
 
 const parsedCardJsonCache = new Map();
 
-export function hydrateCardRow(row) {
+export function hydrateCardRow(row, options = {}) {
   if (!row) return null;
+  const includeLegalities = Boolean(options && options.includeLegalities);
   const sId = row.scryfall_id;
   let parsed = sId ? parsedCardJsonCache.get(sId) : null;
   if (!parsed) {
@@ -859,20 +861,28 @@ export function hydrateCardRow(row) {
       colors: safeJsonParse(row.colors, []),
       color_identity: safeJsonParse(row.color_identity, []),
       produced_mana: safeJsonParse(row.produced_mana, []),
-      keywords: safeJsonParse(row.keywords, [])
+      keywords: safeJsonParse(row.keywords, []),
+      legalities: null
     };
     if (sId && typeof row.colors === 'string') {
       parsedCardJsonCache.set(sId, parsed);
     }
   }
+  if (includeLegalities && !parsed.legalities) {
+    parsed.legalities = safeJsonParse(row.legalities, {});
+  }
   const { legalities: _unusedLegalities, ...rest } = row;
-  return {
+  const hydrated = {
     ...rest,
     colors: parsed.colors,
     color_identity: parsed.color_identity,
     produced_mana: parsed.produced_mana,
     keywords: parsed.keywords
   };
+  if (includeLegalities) {
+    hydrated.legalities = parsed.legalities || safeJsonParse(row.legalities, {});
+  }
+  return hydrated;
 }
 
 function safeJsonParse(str, fallback) {

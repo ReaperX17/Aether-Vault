@@ -17,6 +17,7 @@ import { BoardType, DeckSummary, FinishType, InventoryItem, MtgCard } from '../t
 import { ManaCost } from './ManaCost';
 import { DualPriceBadge, formatUsd } from './PriceBadge';
 import { getSingleCardBracketBadges } from '../deckBracketAndSalt';
+import { GameChangerBadge } from './GameChangerBadge';
 
 export interface ZoomableCard extends Partial<InventoryItem> {
   scryfall_id: string;
@@ -522,6 +523,7 @@ export const CardZoomModal: React.FC<CardZoomModalProps> = ({
                     ✨ {finish}
                   </span>
                 )}
+                <GameChangerBadge card={card} variant="symbol" />
               </div>
               {canFlip && (
                 <span className="px-2 py-0.5 rounded-md bg-sky-500/15 border border-sky-500/40 text-sky-300 text-[10px] font-bold">
@@ -656,12 +658,7 @@ export const CardZoomModal: React.FC<CardZoomModalProps> = ({
                 return (
                   <>
                     {bInfo.isGameChanger && (
-                      <span
-                        className="px-2.5 py-0.5 rounded-md bg-amber-500/20 border border-amber-400/60 text-amber-200 font-extrabold"
-                        title={`Official Wizards of the Coast Game Changer (${bInfo.gameChangerCategory})`}
-                      >
-                        ⚡ Official WotC Game Changer ({bInfo.gameChangerCategory})
-                      </span>
+                      <GameChangerBadge card={card} variant="full" />
                     )}
                     {bInfo.isFastMana && (
                       <span className="px-2 py-0.5 rounded-md bg-sky-500/20 border border-sky-400/50 text-sky-200 font-bold">

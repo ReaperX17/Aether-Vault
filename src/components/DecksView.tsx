@@ -24,7 +24,10 @@ import {
   CheckSquare,
   Square,
   Swords,
-  RefreshCw
+  RefreshCw,
+  ShieldAlert,
+  ShieldCheck,
+  AlertOctagon
 } from 'lucide-react';
 import {
   BoardType,
@@ -33,9 +36,10 @@ import {
   DeckSummary,
   FormatType,
   MissingCardEntry,
-  MtgCard
+  MtgCard,
+  ValidationIssue
 } from '../types';
-import { ColorIdentityBadges, ManaCost, ManaSymbol } from './ManaCost';
+import { ColorIdentityBadges, ManaCost } from './ManaCost';
 import { DualPriceBadge, formatUsd } from './PriceBadge';
 import { PrintingPickerModal } from './PrintingPickerModal';
 import { KeyboardQuickAddBar } from './KeyboardQuickAddBar';
@@ -48,6 +52,9 @@ import {
 } from './CardZoomModal';
 import { applyForcedBuylistToDeckDetail, setCardForcedOnBuylist } from '../forcedBuylist';
 import { evaluateDeckBracketAndSalt, getSingleCardBracketBadges } from '../deckBracketAndSalt';
+import { analyzeDeckManaAndOptimization } from '../deckManaAnalysis';
+import { DeckManaOptimizerPanel, DeckReadinessAndMiniCurveStrip } from './DeckManaOptimizerPanel';
+import { GameChangerBadge, GameChangerIcon } from './GameChangerBadge';
 
 interface DecksViewProps {
   decks: DeckSummary[];
@@ -323,11 +330,13 @@ export const DecksView: React.FC<DecksViewProps> = ({
         preserveScrollPosition(savedY);
         await onRefreshGlobal();
         preserveScrollPosition(savedY);
+        const gcAdded = getSingleCardBracketBadges(card).isGameChanger;
         showBuylistToast(
           'success',
-          forceBuy
+          (forceBuy
             ? `🛒 Added ${quickAddQty}x ${card.name} (${card.set_code.toUpperCase()} #${card.collector_number}) to your Deck & Buy List!`
-            : `✓ Added ${quickAddQty}x ${card.name} (${card.set_code.toUpperCase()} #${card.collector_number}) to your Deck!`
+            : `✓ Added ${quickAddQty}x ${card.name} (${card.set_code.toUpperCase()} #${card.collector_number}) to your Deck!`) +
+            (gcAdded ? ' — ⚡ Game Changer Added!' : '')
         );
       }
     } catch {
@@ -612,6 +621,21 @@ export const DecksView: React.FC<DecksViewProps> = ({
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ folder: targetFolder })
+    });
+    if (selectedDeckId === deckId) {
+      await loadDeckDetail(deckId, false);
+    }
+    preserveScrollPosition(savedY);
+    await onRefreshGlobal();
+    preserveScrollPosition(savedY);
+  }
+
+  async function handleChangeDeckFormat(deckId: number, nextFormat: FormatType) {
+    const savedY = window.scrollY;
+    await fetch(`/api/decks/${deckId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ format: nextFormat })
     });
     if (selectedDeckId === deckId) {
       await loadDeckDetail(deckId, false);
@@ -1445,6 +1469,32 @@ export const DecksView: React.FC<DecksViewProps> = ({
     return evaluateDeckBracketAndSalt(deckDetail.cards, deckDetail.analysis.stats.avgCmc);
   }, [deckDetail]);
 
+  const manaReport = useMemo(() => {
+    if (!deckDetail) return null;
+    return analyzeDeckManaAndOptimization(deckDetail.cards, deckDetail.deck?.format || 'commander');
+  }, [deckDetail]);
+
+  const cardAlarmsMap = useMemo(() => {
+    const map = new Map<string, ValidationIssue[]>();
+    if (!deckDetail?.analysis?.issues) return map;
+    for (const iss of deckDetail.analysis.issues) {
+      if (iss.type !== 'error') continue;
+      if (iss.scryfall_id) {
+        const key = `id:${iss.scryfall_id}`;
+        const list = map.get(key) || [];
+        list.push(iss);
+        map.set(key, list);
+      }
+      if (iss.cardName) {
+        const key = `name:${iss.cardName.toLowerCase()}`;
+        const list = map.get(key) || [];
+        list.push(iss);
+        map.set(key, list);
+      }
+    }
+    return map;
+  }, [deckDetail]);
+
   function renderPasteDeckModal() {
     if (!showPasteModal) return null;
     const isNew = pasteTargetMode === 'new_deck' || !selectedDeckId;
@@ -1700,12 +1750,27 @@ export const DecksView: React.FC<DecksViewProps> = ({
                 {d.format}
               </span>
               {d.isValid ? (
-                <span className="px-2 py-0.5 rounded-md bg-emerald-950/90 border border-emerald-500/40 text-[10px] font-semibold text-emerald-300">
-                  Format Legal
+                <span className="px-2 py-0.5 rounded-md bg-emerald-950/95 border border-emerald-400/60 text-[10px] font-extrabold text-emerald-300 inline-flex items-center gap-1">
+                  <ShieldCheck className="w-3 h-3" />
+                  Good to Go
                 </span>
               ) : (
-                <span className="px-2 py-0.5 rounded-md bg-amber-950/90 border border-amber-500/40 text-[10px] font-semibold text-amber-300">
-                  {d.counts.activeTotal}/{d.counts.targetTotal} Cards
+                <span
+                  className={`px-2 py-0.5 rounded-md border text-[10px] font-extrabold inline-flex items-center gap-1 ${
+                    (d.illegalCardCount || 0) > 0 || d.cardCountStatus === 'over'
+                      ? 'bg-rose-950/95 border-rose-500/70 text-rose-200'
+                      : 'bg-amber-950/95 border-amber-500/60 text-amber-200'
+                  }`}
+                  title={
+                    (d.illegalCardCount || 0) > 0
+                      ? `${d.illegalCardCount} illegal or off-color card(s) for ${d.format.toUpperCase()}`
+                      : `${d.counts.activeTotal}/${d.counts.targetTotal} cards (${d.errorCount || d.issueCount} alarm(s))`
+                  }
+                >
+                  <ShieldAlert className="w-3 h-3" />
+                  {(d.illegalCardCount || 0) > 0
+                    ? `${d.illegalCardCount} Illegal`
+                    : `${d.counts.activeTotal}/${d.counts.targetTotal} Cards`}
                 </span>
               )}
             </div>
@@ -1764,6 +1829,38 @@ export const DecksView: React.FC<DecksViewProps> = ({
             {d.description && (
               <p className="text-xs text-slate-400 line-clamp-2">{d.description}</p>
             )}
+
+            {/* Mini Mana Curve Preview inside Deck Library Card */}
+            {d.manaCurve && Object.values(d.manaCurve).some(v => v > 0) && (() => {
+              const curveEntries = Object.entries(d.manaCurve);
+              const maxVal = Math.max(1, ...curveEntries.map(([, v]) => v));
+              return (
+                <div className="p-2 rounded-lg bg-slate-950/90 border border-slate-800 space-y-1">
+                  <div className="flex items-center justify-between text-[10px]">
+                    <span className="text-slate-400 font-semibold flex items-center gap-1">
+                      <BarChart3 className="w-3 h-3 text-amber-400" />
+                      Mana Curve
+                    </span>
+                    <span className="font-mono text-amber-300 font-bold">
+                      Avg MV {Number(d.avgCmc || 0).toFixed(2)}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-7 gap-1 items-end h-9 pt-1">
+                    {curveEntries.map(([bucket, count]) => (
+                      <div key={bucket} className="flex flex-col items-center justify-end h-full gap-0.5">
+                        <div className="w-full h-5 bg-slate-800/60 rounded-t-xs flex items-end overflow-hidden">
+                          <div
+                            className="w-full bg-gradient-to-t from-amber-600 to-amber-400 rounded-t-xs"
+                            style={{ height: `${count > 0 ? Math.max(16, Math.round((count / maxVal) * 100)) : 0}%` }}
+                          />
+                        </div>
+                        <span className="text-[8px] font-mono text-slate-500 leading-none">{bucket}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              );
+            })()}
 
             {/* Pricing comparison */}
             <div className="grid grid-cols-2 gap-2 text-xs font-mono">
@@ -3209,7 +3306,10 @@ export const DecksView: React.FC<DecksViewProps> = ({
                             />
                           )}
                           <div className="min-w-0">
-                            <div className="font-bold text-slate-100 text-sm">{m.name}</div>
+                            <div className="font-bold text-slate-100 text-sm flex items-center gap-1.5 flex-wrap">
+                              <span>{m.name}</span>
+                              <GameChangerBadge card={{ name: m.name }} variant="symbol" />
+                            </div>
                             <div className="flex items-center gap-1.5 flex-wrap mt-1">
                               {fullCard ? (
                                 <button
@@ -3396,9 +3496,49 @@ export const DecksView: React.FC<DecksViewProps> = ({
                 <ArrowLeft className="w-3.5 h-3.5" />
                 All Decks
               </button>
-              <span className="px-2.5 py-1 rounded-lg bg-amber-500/20 border border-amber-500/40 text-amber-300 text-xs font-bold uppercase">
-                {deck.format}
-              </span>
+              <select
+                value={deck.format || 'commander'}
+                onChange={e => handleChangeDeckFormat(deck.id, e.target.value as FormatType)}
+                className="px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-300 text-xs font-bold uppercase focus:outline-none cursor-pointer"
+                title="Change deck format to check legality rules"
+              >
+                <option value="commander" className="bg-slate-900 text-slate-100">COMMANDER</option>
+                <option value="standard" className="bg-slate-900 text-slate-100">STANDARD</option>
+                <option value="pioneer" className="bg-slate-900 text-slate-100">PIONEER</option>
+                <option value="modern" className="bg-slate-900 text-slate-100">MODERN</option>
+                <option value="legacy" className="bg-slate-900 text-slate-100">LEGACY</option>
+                <option value="pauper" className="bg-slate-900 text-slate-100">PAUPER</option>
+                <option value="freeform" className="bg-slate-900 text-slate-100">FREEFORM</option>
+              </select>
+              <button
+                type="button"
+                onClick={() => setActiveSubTab('analytics')}
+                className={`px-2.5 py-1 rounded-lg border text-xs font-extrabold inline-flex items-center gap-1.5 transition cursor-pointer ${
+                  analysis.isValid
+                    ? 'bg-emerald-500/20 hover:bg-emerald-500/30 border-emerald-400/50 text-emerald-300'
+                    : 'bg-rose-600/25 hover:bg-rose-600/35 border-rose-400/70 text-rose-200'
+                }`}
+                title={
+                  analysis.isValid
+                    ? `All ${deck.format.toUpperCase()} legality & deck-size checks passed`
+                    : `${issues.filter(i => i.type === 'error').length} deck warning alarm(s) — click to inspect`
+                }
+              >
+                {analysis.isValid ? (
+                  <>
+                    <ShieldCheck className="w-3.5 h-3.5" />
+                    <span>Good to Go</span>
+                  </>
+                ) : (
+                  <>
+                    <ShieldAlert className="w-3.5 h-3.5" />
+                    <span>
+                      {issues.filter(i => i.type === 'error').length}{' '}
+                      {issues.filter(i => i.type === 'error').length === 1 ? 'Alarm' : 'Alarms'}
+                    </span>
+                  </>
+                )}
+              </button>
               <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-950/80 border border-slate-700 text-xs text-slate-300">
                 <Folder className="w-3.5 h-3.5 text-amber-400" />
                 <select
@@ -3438,8 +3578,9 @@ export const DecksView: React.FC<DecksViewProps> = ({
                   >
                     <span>🏆 {bracketReport.bracketName}</span>
                     {bracketReport.gameChangers.length > 0 && (
-                      <span className="px-1.5 py-0.2 rounded bg-slate-950/60 font-mono text-[10px]">
-                        ⚡{bracketReport.gameChangers.length} GC
+                      <span className="px-1.5 py-0.2 rounded bg-slate-950/60 font-mono text-[10px] inline-flex items-center gap-0.5">
+                        <GameChangerIcon className="w-3 h-3" />
+                        {bracketReport.gameChangers.length} GC
                       </span>
                     )}
                     {bracketReport.infiniteCombos.length > 0 && (
@@ -3607,7 +3748,29 @@ export const DecksView: React.FC<DecksViewProps> = ({
               }`}
             >
               <BarChart3 className="w-3.5 h-3.5" />
-              Mana Curve ({issues.length})
+              <span>Mana & Optimizer</span>
+              {manaReport && manaReport.activeCardCount > 0 && (
+                <span
+                  className={`px-1.5 py-0.2 rounded-full text-[10px] font-mono font-extrabold ${
+                    activeSubTab === 'analytics'
+                      ? 'bg-slate-950/20 text-slate-950'
+                      : 'bg-sky-500/20 text-sky-300'
+                  }`}
+                >
+                  {manaReport.grade}
+                </span>
+              )}
+              {!analysis.isValid && (
+                <span
+                  className={`px-1.5 py-0.2 rounded-full text-[10px] font-mono font-extrabold ${
+                    activeSubTab === 'analytics'
+                      ? 'bg-rose-950 text-rose-200'
+                      : 'bg-rose-500/25 text-rose-300'
+                  }`}
+                >
+                  ⚠️ {issues.filter(i => i.type === 'error').length}
+                </span>
+              )}
             </button>
           </div>
 
@@ -3778,6 +3941,16 @@ export const DecksView: React.FC<DecksViewProps> = ({
       {/* TAB 1: DECKLIST CARDS + INLINE BUY LIST SECTION */}
       {activeSubTab === 'cards' && (
         <div className="space-y-6">
+          {manaReport && (
+            <DeckReadinessAndMiniCurveStrip
+              deckFormat={deck.format || 'commander'}
+              analysis={analysis}
+              manaReport={manaReport}
+              cards={cards}
+              onOpenFullOptimizer={() => setActiveSubTab('analytics')}
+              onSelectCardZoom={c => setZoomedDeckCard(c)}
+            />
+          )}
           {renderQuickAddBuylistBar(false)}
           {cards.length === 0 ? (
             <div className="rounded-2xl bg-slate-900/60 border border-slate-800 p-12 text-center space-y-3">
@@ -3949,15 +4122,22 @@ export const DecksView: React.FC<DecksViewProps> = ({
                       {groupItems.map(item => {
                         const isMissing = (item.missing_qty || 0) > 0;
                         const isRowSelected = selectedCardRowIds.has(item.id);
+                        const cardAlarms =
+                          cardAlarmsMap.get(`id:${item.scryfall_id}`) ||
+                          cardAlarmsMap.get(`name:${item.name.toLowerCase()}`) ||
+                          [];
+                        const hasCardAlarm = cardAlarms.length > 0;
                         return (
                           <div
                             key={item.id}
                             className={`rounded-xl p-3 border flex gap-3 transition ${
                               isRowSelected
                                 ? 'bg-amber-500/10 border-amber-400 ring-1 ring-amber-400/50'
-                                : isMissing
-                                  ? 'bg-rose-950/15 border-rose-500/30 hover:border-rose-500/50'
-                                  : 'bg-slate-950/75 border-slate-800 hover:border-slate-700'
+                                : hasCardAlarm
+                                  ? 'bg-rose-950/35 border-rose-500/75 ring-1 ring-rose-500/40 hover:border-rose-400'
+                                  : isMissing
+                                    ? 'bg-rose-950/15 border-rose-500/30 hover:border-rose-500/50'
+                                    : 'bg-slate-950/75 border-slate-800 hover:border-slate-700'
                             }`}
                           >
                             <div className="relative shrink-0">
@@ -4013,13 +4193,16 @@ export const DecksView: React.FC<DecksViewProps> = ({
                             <div className="flex-1 min-w-0 flex flex-col justify-between">
                               <div>
                                 <div className="flex items-start justify-between gap-1.5">
-                                  <h4
-                                    onClick={() => setZoomedDeckCard(item)}
-                                    className="font-bold text-sm text-slate-100 hover:text-amber-300 truncate cursor-pointer transition"
-                                    title={`Click to see blown-up view of ${item.name}`}
-                                  >
-                                    {item.name}
-                                  </h4>
+                                  <div className="flex items-center gap-1.5 min-w-0">
+                                    <h4
+                                      onClick={() => setZoomedDeckCard(item)}
+                                      className="font-bold text-sm text-slate-100 hover:text-amber-300 truncate cursor-pointer transition"
+                                      title={`Click to see blown-up view of ${item.name}`}
+                                    >
+                                      {item.name}
+                                    </h4>
+                                    <GameChangerBadge card={item} variant="symbol" />
+                                  </div>
                                   <ManaCost cost={item.mana_cost} size="sm" />
                                 </div>
 
@@ -4155,18 +4338,25 @@ export const DecksView: React.FC<DecksViewProps> = ({
                                     </button>
                                   )}
 
+                                  {/* Format Legality / Color Identity / Copy Limit Alarm Badges */}
+                                  {cardAlarms.map((alarm, aIdx) => (
+                                    <span
+                                      key={`alarm-${aIdx}`}
+                                      className="px-1.5 py-0.5 rounded bg-rose-600/30 border border-rose-400/70 text-rose-100 text-[10px] font-extrabold inline-flex items-center gap-1"
+                                      title={alarm.message}
+                                    >
+                                      <AlertOctagon className="w-3 h-3 text-rose-300 shrink-0" />
+                                      <span>{alarm.category}</span>
+                                    </span>
+                                  ))}
+
                                   {/* Official WotC Game Changer / Fast Mana / MLD / High-Salt Badges */}
                                   {(() => {
                                     const bInfo = getSingleCardBracketBadges(item);
                                     return (
                                       <>
                                         {bInfo.isGameChanger && (
-                                          <span
-                                            className="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-400/50 text-amber-200 text-[10px] font-extrabold"
-                                            title={`Official WotC Game Changer (${bInfo.gameChangerCategory})`}
-                                          >
-                                            ⚡ Game Changer
-                                          </span>
+                                          <GameChangerBadge card={item} variant="compact" />
                                         )}
                                         {bInfo.isFastMana && (
                                           <span
@@ -4760,115 +4950,16 @@ export const DecksView: React.FC<DecksViewProps> = ({
         </div>
       )}
 
-      {/* TAB 3: MANA CURVE, COLOR DISTRIBUTION & FORMAT RULES */}
-      {activeSubTab === 'analytics' && (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-          {/* Format Validation Diagnostics */}
-          <div className="rounded-2xl bg-slate-900 border border-slate-800 p-5 space-y-4">
-            <h3 className="text-base font-bold text-slate-100 flex items-center gap-2">
-              <Sparkles className="w-4 h-4 text-amber-400" />
-              Format Rule Engine ({deck.format.toUpperCase()})
-            </h3>
-
-            {issues.length === 0 ? (
-              <div className="p-4 rounded-xl bg-emerald-950/40 border border-emerald-500/40 text-emerald-200 text-xs flex items-center gap-2.5">
-                <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0" />
-                <span>
-                  This deck passes all {deck.format.toUpperCase()} deckbuilding rules (card count, copy limits, format legality, and Commander color identity)!
-                </span>
-              </div>
-            ) : (
-              <div className="space-y-2.5">
-                {issues.map((iss, idx) => (
-                  <div
-                    key={idx}
-                    className={`p-3.5 rounded-xl border text-xs flex items-start gap-2.5 ${
-                      iss.type === 'error'
-                        ? 'bg-rose-950/40 border-rose-500/40 text-rose-200'
-                        : 'bg-amber-950/40 border-amber-500/40 text-amber-200'
-                    }`}
-                  >
-                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-400" />
-                    <div>
-                      <div className="font-bold">{iss.category}</div>
-                      <div className="text-slate-300 mt-0.5">{iss.message}</div>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-
-            {/* Type Breakdown */}
-            <div className="pt-3 border-t border-slate-800">
-              <h4 className="text-xs font-bold uppercase text-slate-400 mb-2.5">
-                Card Type Composition (Avg Non-Land MV: {stats.avgCmc})
-              </h4>
-              <div className="grid grid-cols-3 gap-2 text-xs">
-                {Object.entries(stats.typeBreakdown)
-                  .filter(([, count]) => count > 0)
-                  .map(([type, count]) => (
-                    <div
-                      key={type}
-                      className="p-2.5 rounded-xl bg-slate-950 border border-slate-800 flex items-center justify-between"
-                    >
-                      <span className="text-slate-300">{type}</span>
-                      <span className="font-mono font-bold text-amber-300">{count}</span>
-                    </div>
-                  ))}
-              </div>
-            </div>
-          </div>
-
-          {/* Mana Curve & Color Pips */}
-          <div className="rounded-2xl bg-slate-900 border border-slate-800 p-5 space-y-5">
-            <div>
-              <h3 className="text-base font-bold text-slate-100">
-                Mana Value Curve (Non-Land Spells)
-              </h3>
-              <p className="text-xs text-slate-400">
-                Average Mana Value: <strong className="text-amber-300 font-mono">{stats.avgCmc}</strong>
-              </p>
-
-              <div className="grid grid-cols-7 gap-2 items-end h-40 pt-6 px-2 mt-2 bg-slate-950 rounded-xl border border-slate-800">
-                {Object.entries(stats.manaCurve).map(([bucket, count]) => {
-                  const heightPct = Math.round((count / maxCurveVal) * 100);
-                  return (
-                    <div key={bucket} className="flex flex-col items-center gap-1.5 h-full justify-end">
-                      <span className="text-[11px] font-mono font-bold text-amber-300">{count}</span>
-                      <div className="w-full bg-slate-800/60 rounded-t-lg h-24 flex items-end overflow-hidden">
-                        <div
-                          className="w-full bg-gradient-to-t from-amber-600 to-amber-400 rounded-t-lg transition-all"
-                          style={{ height: `${Math.max(count > 0 ? 10 : 0, heightPct)}%` }}
-                        />
-                      </div>
-                      <span className="text-xs font-mono text-slate-400 pb-1">{bucket}</span>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* Mana Pips vs Mana Production */}
-            <div>
-              <h4 className="text-xs font-bold uppercase text-slate-400 mb-2.5">
-                Mana Symbol Pips (Cost Demand) vs. Mana Sources (Production)
-              </h4>
-              <div className="grid grid-cols-6 gap-2 text-center text-xs">
-                {(['W', 'U', 'B', 'R', 'G', 'C'] as const).map(col => (
-                  <div key={col} className="p-2.5 rounded-xl bg-slate-950 border border-slate-800 space-y-1">
-                    <ManaSymbol symbol={col} size="sm" />
-                    <div className="text-[11px] text-slate-400">
-                      Pips: <strong className="text-slate-100 font-mono">{stats.colorPips[col] || 0}</strong>
-                    </div>
-                    <div className="text-[11px] text-emerald-400">
-                      Sources: <strong className="font-mono">{stats.manaSources[col] || 0}</strong>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          </div>
-        </div>
+      {/* TAB 3: MANA CURVE, OPTIMIZATION DIAGNOSTICS & FORMAT RULE ENGINE */}
+      {activeSubTab === 'analytics' && manaReport && (
+        <DeckManaOptimizerPanel
+          deckName={deck.name}
+          deckFormat={deck.format || 'commander'}
+          analysis={analysis}
+          manaReport={manaReport}
+          cards={cards}
+          onSelectCardZoom={c => setZoomedDeckCard(c)}
+        />
       )}
 
       {zoomedDeckCard && (

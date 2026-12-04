@@ -891,16 +891,16 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
               <table className="w-full text-left border-collapse text-xs">
                 <thead className="sticky top-0 bg-slate-950 z-10 border-b border-slate-800 text-slate-400 uppercase text-[10px]">
                   <tr>
-                    <th className="py-2 px-3">Card</th>
-                    <th className="py-2 px-3">Set / Printing</th>
-                    <th className="py-2 px-3">Rarity</th>
-                    <th className="py-2 px-3">Foil State</th>
-                    <th className="py-2 px-3">Binder</th>
-                    <th className="py-2 px-3">Qty</th>
-                    <th className="py-2 px-3 text-right text-sky-400">TCGplayer</th>
-                    <th className="py-2 px-3 text-right text-amber-400">Card Kingdom</th>
-                    <th className="py-2 px-3 text-right">Added / Updated</th>
-                    <th className="py-2 px-3 text-right">Actions</th>
+                    <th className="py-2 px-2">Card</th>
+                    <th className="py-2 px-2">Set</th>
+                    <th className="py-2 px-2">Rarity</th>
+                    <th className="py-2 px-2">Finish</th>
+                    <th className="py-2 px-2">Binder</th>
+                    <th className="py-2 px-2">Qty</th>
+                    <th className="py-2 px-2 text-right text-sky-400">TCG</th>
+                    <th className="py-2 px-2 text-right text-amber-400">CK</th>
+                    <th className="py-2 px-2 text-right">Added</th>
+                    <th className="py-2 px-2 text-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-800/60">
@@ -913,24 +913,24 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                           isSessionNew ? 'bg-emerald-500/10 hover:bg-emerald-500/15' : 'hover:bg-slate-900/70'
                         }`}
                       >
-                        <td className="py-2 px-3">
+                        <td className="py-2 px-2 max-w-[200px]">
                           <div
                             onClick={() => setZoomedItemId(item.id)}
-                            className="flex items-center gap-2.5 cursor-pointer group/zoom"
+                            className="flex items-center gap-2 cursor-pointer group/zoom min-w-0"
                             title="Click to view blown-up card details"
                           >
                             {item.image_small && (
                               <img
                                 src={item.image_small}
                                 alt={item.name}
-                                className="w-7 h-10 rounded object-cover shrink-0 border border-slate-700 group-hover/zoom:border-amber-400 transition"
+                                className="w-6 h-9 rounded object-cover shrink-0 border border-slate-700 group-hover/zoom:border-amber-400 transition"
                               />
                             )}
                             <div className="min-w-0">
-                              <div className="font-bold text-slate-100 group-hover/zoom:text-amber-300 truncate flex items-center gap-1.5 transition">
-                                <span>{item.name}</span>
+                              <div className="font-bold text-slate-100 group-hover/zoom:text-amber-300 truncate flex items-center gap-1 transition">
+                                <span className="truncate">{item.name}</span>
                                 {isSessionNew && (
-                                  <span className="px-1.5 py-0.2 rounded bg-emerald-500 text-slate-950 font-extrabold text-[9px] uppercase">
+                                  <span className="px-1 py-0.2 rounded bg-emerald-500 text-slate-950 font-extrabold text-[9px] uppercase shrink-0">
                                     New
                                   </span>
                                 )}
@@ -940,22 +940,22 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                           </div>
                         </td>
 
-                        <td className="py-2 px-3 whitespace-nowrap">
+                        <td className="py-2 px-2 whitespace-nowrap">
                           <button
                             type="button"
                             onClick={() => setPrintingPickerItem(item)}
-                            className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-amber-300 font-mono text-[11px] font-bold uppercase cursor-pointer"
+                            className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-amber-300 font-mono text-[10px] font-bold uppercase cursor-pointer"
                             title="Click to switch Set / Printing"
                           >
                             {item.set_code} #{item.collector_number} ▾
                           </button>
                         </td>
 
-                        <td className="py-2 px-3 whitespace-nowrap">
+                        <td className="py-2 px-2 whitespace-nowrap">
                           <RarityBadge rarity={item.rarity} size="xs" />
                         </td>
 
-                        <td className="py-2 px-3 whitespace-nowrap">
+                        <td className="py-2 px-2 whitespace-nowrap">
                           <button
                             type="button"
                             onClick={() =>
@@ -963,7 +963,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                                 finish: item.finish === 'nonfoil' ? 'foil' : 'nonfoil'
                               })
                             }
-                            className={`px-2 py-0.5 rounded text-[11px] font-bold cursor-pointer border ${
+                            className={`px-1.5 py-0.5 rounded text-[10px] font-bold cursor-pointer border ${
                               item.finish === 'foil'
                                 ? 'bg-amber-500/20 border-amber-400/50 text-amber-200'
                                 : item.finish === 'etched'
@@ -976,14 +976,17 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                           </button>
                         </td>
 
-                        <td className="py-2 px-3 whitespace-nowrap text-slate-300">
-                          <span className="px-2 py-0.5 rounded bg-slate-900 border border-slate-800 text-[11px]">
+                        <td className="py-2 px-2 whitespace-nowrap text-slate-300">
+                          <span
+                            title={item.location}
+                            className="px-1.5 py-0.5 rounded bg-slate-900 border border-slate-800 text-[10px] max-w-[96px] truncate inline-block align-middle"
+                          >
                             {item.location}
                           </span>
                         </td>
 
-                        <td className="py-2 px-3 whitespace-nowrap">
-                          <div className="inline-flex items-center gap-1 bg-slate-900 border border-slate-800 rounded-lg px-1.5 py-0.5">
+                        <td className="py-2 px-2 whitespace-nowrap">
+                          <div className="inline-flex items-center gap-0.5 bg-slate-900 border border-slate-800 rounded-lg px-1 py-0.5">
                             <button
                               type="button"
                               onClick={() => onUpdateItem(item.id, { quantity: item.quantity - 1 })}
@@ -991,7 +994,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                             >
                               <Minus className="w-3 h-3" />
                             </button>
-                            <span className="font-mono font-bold text-amber-300 px-1">{item.quantity}</span>
+                            <span className="font-mono font-bold text-amber-300 px-1 text-[11px]">{item.quantity}</span>
                             <button
                               type="button"
                               onClick={() => onUpdateItem(item.id, { quantity: item.quantity + 1 })}
@@ -1002,26 +1005,29 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                           </div>
                         </td>
 
-                        <td className="py-2 px-3 text-right font-mono whitespace-nowrap">
+                        <td className="py-2 px-2 text-right font-mono whitespace-nowrap">
                           <div className="font-bold text-sky-300">{formatUsd(item.total_tcg)}</div>
                           {item.quantity > 1 && (
                             <div className="text-[10px] text-slate-500">{formatUsd(item.unit_tcg)} ea</div>
                           )}
                         </td>
 
-                        <td className="py-2 px-3 text-right font-mono whitespace-nowrap">
+                        <td className="py-2 px-2 text-right font-mono whitespace-nowrap">
                           <div className="font-bold text-amber-300">{formatUsd(item.total_ck_retail)}</div>
                           {item.quantity > 1 && (
                             <div className="text-[10px] text-slate-500">{formatUsd(item.unit_ck_retail)} ea</div>
                           )}
                         </td>
 
-                        <td className="py-2 px-3 text-right font-mono text-[11px] text-slate-400 whitespace-nowrap">
-                          {item.updated_at ? item.updated_at.replace('T', ' ').slice(0, 16) : 'Just now'}
+                        <td
+                          className="py-2 px-2 text-right font-mono text-[10px] text-slate-400 whitespace-nowrap"
+                          title={item.updated_at ? item.updated_at.replace('T', ' ').slice(0, 16) : 'Just now'}
+                        >
+                          {item.updated_at ? item.updated_at.replace('T', ' ').slice(5, 16) : 'Just now'}
                         </td>
 
-                        <td className="py-2 px-3 text-right whitespace-nowrap">
-                          <div className="inline-flex items-center gap-1.5">
+                        <td className="py-2 px-2 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1">
                             {decks.length > 0 && (
                               <select
                                 value=""
@@ -1034,14 +1040,14 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                                 }}
                                 aria-label={`Add ${item.name} to a deck`}
                                 title={`Choose a deck to add 1x ${item.name}`}
-                                className={`px-2 py-1 rounded-lg border text-[11px] font-bold cursor-pointer focus:outline-none max-w-[140px] transition ${
+                                className={`w-[76px] px-1.5 py-1 rounded-lg border text-[10px] font-bold cursor-pointer focus:outline-none transition ${
                                   justAddedDeckMap[item.id]
                                     ? 'bg-emerald-500/20 border-emerald-400/60 text-emerald-300'
                                     : 'bg-sky-500/15 hover:bg-sky-500/25 border-sky-500/40 text-sky-300'
                                 }`}
                               >
                                 <option value="" className="bg-slate-900 text-slate-200">
-                                  {justAddedDeckMap[item.id] ? '✓ Added!' : '+ Add to Deck'}
+                                  {justAddedDeckMap[item.id] ? '✓ Added' : '+ Deck'}
                                 </option>
                                 {decks.map(d => (
                                   <option key={d.id} value={d.id} className="bg-slate-900 text-slate-100">
@@ -1053,7 +1059,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                             <button
                               type="button"
                               onClick={() => onDeleteItem(item.id)}
-                              className="p-1.5 rounded-lg bg-rose-950/60 hover:bg-rose-600 border border-rose-500/30 text-rose-300 hover:text-white cursor-pointer"
+                              className="p-1 rounded-lg bg-rose-950/60 hover:bg-rose-600 border border-rose-500/30 text-rose-300 hover:text-white cursor-pointer"
                               title="Remove this entry from Collection"
                             >
                               <Trash2 className="w-3.5 h-3.5" />

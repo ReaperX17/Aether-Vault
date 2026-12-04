@@ -27,7 +27,9 @@ import {
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
-  AlertOctagon
+  AlertOctagon,
+  Filter,
+  X
 } from 'lucide-react';
 import {
   BoardType,
@@ -96,6 +98,10 @@ export const DecksView: React.FC<DecksViewProps> = ({
   const [zoomedDeckCard, setZoomedDeckCard] = useState<ZoomableCard | null>(null);
   const [flippedDeckCardIds, setFlippedDeckCardIds] = useState<Set<number>>(new Set());
   const [showAlarmDialog, setShowAlarmDialog] = useState<boolean>(false);
+  const [showExportModal, setShowExportModal] = useState<boolean>(false);
+  const [exportFilter, setExportFilter] = useState<'all' | 'owned' | 'missing'>('all');
+  const [exportIncludeSetInfo, setExportIncludeSetInfo] = useState<boolean>(true);
+  const [exportIncludeHeaders, setExportIncludeHeaders] = useState<boolean>(true);
 
   // Race-free mutation guards so rapid +/- clicks (e.g. basic lands) never skip backwards
   const deckMutationSeqRef = useRef<number>(0);
@@ -193,6 +199,8 @@ export const DecksView: React.FC<DecksViewProps> = ({
     setSelectedCardRowIds(new Set());
     setConfirmInsideAction(null);
     setShowAlarmDialog(false);
+    setShowExportModal(false);
+    setOwnershipFilter('all');
     if (selectedDeckId) {
       loadDeckDetail(selectedDeckId, !deckDetail || deckDetail.deck?.id !== selectedDeckId);
     } else {
@@ -1382,11 +1390,27 @@ export const DecksView: React.FC<DecksViewProps> = ({
     return { items, totalCardsNeeded, totalTcg, totalCk };
   }, [decks, masterBuylistDeckFilter]);
 
+  function getCardMissingQty(card: DeckCardItem): number {
+    const qty = Math.max(0, Number(card.quantity || 0));
+    return Math.min(qty, Math.max(0, Number(card.missing_qty || 0)));
+  }
+
+  function getCardOwnedInDeckQty(card: DeckCardItem): number {
+    const qty = Math.max(0, Number(card.quantity || 0));
+    return Math.max(0, qty - getCardMissingQty(card));
+  }
+
+  function getDisplayedCardQty(card: DeckCardItem, filter: 'all' | 'owned' | 'missing' = ownershipFilter): number {
+    if (filter === 'owned') return getCardOwnedInDeckQty(card);
+    if (filter === 'missing') return getCardMissingQty(card);
+    return Math.max(0, Number(card.quantity || 0));
+  }
+
   const groupedCards = useMemo(() => {
     if (!deckDetail) return {};
     const list = deckDetail.cards.filter(c => {
-      if (ownershipFilter === 'owned') return (c.missing_qty || 0) === 0;
-      if (ownershipFilter === 'missing') return (c.missing_qty || 0) > 0;
+      if (ownershipFilter === 'owned') return getCardOwnedInDeckQty(c) > 0;
+      if (ownershipFilter === 'missing') return getCardMissingQty(c) > 0;
       return true;
     });
 
@@ -2948,31 +2972,78 @@ export const DecksView: React.FC<DecksViewProps> = ({
   const { deck, cards, analysis } = deckDetail;
   const { ownership, valuation, stats, counts, issues } = analysis;
 
-  function buildExportDecklistText() {
-    const lines: string[] = [];
-    const cmd = cards.filter(c => c.board === 'commander');
-    const main = cards.filter(c => c.board === 'mainboard');
-    const side = cards.filter(c => c.board === 'sideboard');
+  function buildExportDecklist(
+    filter: 'all' | 'owned' | 'missing' = 'all',
+    options?: { includeSetInfo?: boolean; includeHeaders?: boolean }
+  ): { text: string; totalCopies: number; uniqueCards: number } {
+    const includeSetInfo = options?.includeSetInfo ?? true;
+    const includeHeaders = options?.includeHeaders ?? true;
 
-    if (cmd.length > 0) {
-      lines.push('Commander');
-      for (const c of cmd) {
-        lines.push(`${c.quantity} ${c.name} (${c.set_code.toUpperCase()}) ${c.collector_number}${c.finish === 'foil' ? ' *F*' : ''}`);
+    const filterCardsByBoard = (board: BoardType) =>
+      cards
+        .filter(c => c.board === board)
+        .map(c => ({ card: c, qty: getDisplayedCardQty(c, filter) }))
+        .filter(entry => entry.qty > 0);
+
+    const formatLine = (c: DeckCardItem, qty: number) => {
+      if (!includeSetInfo) {
+        return `${qty} ${c.name}`;
       }
-      lines.push('');
-    }
-    lines.push('Deck');
-    for (const c of main) {
-      lines.push(`${c.quantity} ${c.name} (${c.set_code.toUpperCase()}) ${c.collector_number}${c.finish === 'foil' ? ' *F*' : ''}`);
-    }
-    if (side.length > 0) {
-      lines.push('');
-      lines.push('Sideboard');
-      for (const c of side) {
-        lines.push(`${c.quantity} ${c.name} (${c.set_code.toUpperCase()}) ${c.collector_number}`);
+      const setPart = c.set_code ? ` (${c.set_code.toUpperCase()})` : '';
+      const numPart = c.collector_number ? ` ${c.collector_number}` : '';
+      const foilPart = c.finish === 'foil' ? ' *F*' : '';
+      return `${qty} ${c.name}${setPart}${numPart}${foilPart}`;
+    };
+
+    const cmd = filterCardsByBoard('commander');
+    const main = filterCardsByBoard('mainboard');
+    const side = filterCardsByBoard('sideboard');
+
+    const sections: Array<{ header: string; entries: Array<{ card: DeckCardItem; qty: number }> }> = [
+      { header: 'Commander', entries: cmd },
+      { header: 'Deck', entries: main },
+      { header: 'Sideboard', entries: side }
+    ].filter(s => s.entries.length > 0);
+
+    const lines: string[] = [];
+    let totalCopies = 0;
+    let uniqueCards = 0;
+
+    sections.forEach((sec, idx) => {
+      if (includeHeaders) {
+        if (idx > 0) lines.push('');
+        lines.push(sec.header);
       }
-    }
-    return lines.join('\n');
+      for (const { card, qty } of sec.entries) {
+        totalCopies += qty;
+        uniqueCards += 1;
+        lines.push(formatLine(card, qty));
+      }
+    });
+
+    return {
+      text: lines.join('\n'),
+      totalCopies,
+      uniqueCards
+    };
+  }
+
+  function handleDownloadExportTxt(text: string, filter: 'all' | 'owned' | 'missing') {
+    if (!text.trim()) return;
+    const safeName = (deck.name || 'decklist')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '') || 'decklist';
+    const suffix = filter === 'owned' ? '-owned' : filter === 'missing' ? '-need-to-buy' : '';
+    const blob = new Blob([text], { type: 'text/plain;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${safeName}${suffix}.txt`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
   }
 
   function buildMissingCardsMassEntry() {
@@ -3658,20 +3729,15 @@ export const DecksView: React.FC<DecksViewProps> = ({
 
             <button
               type="button"
-              onClick={() => handleCopyText(buildExportDecklistText(), 'decklist')}
+              onClick={() => {
+                setExportFilter(ownershipFilter);
+                setShowExportModal(true);
+              }}
               className="px-3.5 py-2.5 rounded-xl bg-slate-950/85 hover:bg-slate-800 text-slate-200 border border-slate-700 font-semibold text-xs flex items-center gap-1.5 transition cursor-pointer"
+              title="Export or copy All, Owned, or Need to Buy cards"
             >
-              {copiedType === 'decklist' ? (
-                <>
-                  <Check className="w-4 h-4 text-emerald-400" />
-                  Copied List!
-                </>
-              ) : (
-                <>
-                  <Download className="w-4 h-4 text-amber-400" />
-                  Export List
-                </>
-              )}
+              <Download className="w-4 h-4 text-amber-400" />
+              Export List
             </button>
 
             <button
@@ -3841,11 +3907,14 @@ export const DecksView: React.FC<DecksViewProps> = ({
               <span className="text-slate-400 ml-1">Filter:</span>
               <select
                 value={ownershipFilter}
-                onChange={e => setOwnershipFilter(e.target.value as any)}
+                onChange={e => {
+                  setOwnershipFilter(e.target.value as 'all' | 'owned' | 'missing');
+                  setActiveSectionFilter('ALL');
+                }}
                 className="px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-700 text-slate-200"
               >
-                <option value="all">All Deck Cards</option>
-                <option value="owned">✓ Owned in Vault ({ownership.totalOwned})</option>
+                <option value="all">All Deck Cards ({counts.activeTotal})</option>
+                <option value="owned">✓ Owned Cards ({ownership.totalOwned})</option>
                 <option value="missing">🛒 Need to Buy ({ownership.totalMissing})</option>
               </select>
 
@@ -3991,120 +4060,270 @@ export const DecksView: React.FC<DecksViewProps> = ({
             </div>
           ) : (
             <>
-              {/* Archidekt-Style Section Navigator Bar */}
-              {Object.keys(groupedCards).length > 0 && (() => {
+              {/* Decklist Ownership Filter & Archidekt-Style Section Navigator Bar */}
+              {(() => {
                 const sectionKeys = Object.keys(groupedCards);
-                const activeSecIdx = activeSectionFilter === 'ALL' ? -1 : sectionKeys.indexOf(activeSectionFilter);
+                const effectiveSectionFilter =
+                  activeSectionFilter !== 'ALL' && !groupedCards[activeSectionFilter]
+                    ? 'ALL'
+                    : activeSectionFilter;
+                const activeSecIdx =
+                  effectiveSectionFilter === 'ALL' ? -1 : sectionKeys.indexOf(effectiveSectionFilter);
+                const filteredTotalCopies = Object.values(groupedCards).reduce(
+                  (sum, list) => sum + list.reduce((s, c) => s + getDisplayedCardQty(c), 0),
+                  0
+                );
 
                 return (
-                  <div className="p-3.5 rounded-2xl bg-slate-900/95 border border-slate-800 space-y-2.5">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="text-xs font-bold text-amber-300 flex items-center gap-2">
-                        <Layers className="w-4 h-4 text-amber-400" />
-                        <span>Sections</span>
+                  <div className="p-3.5 rounded-2xl bg-slate-900/95 border border-slate-800 space-y-3">
+                    {/* Prominent Ownership Filter Pills (All / Owned / Need to Buy) */}
+                    <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-800/80">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1 mr-1">
+                          <Filter className="w-3.5 h-3.5 text-amber-400" />
+                          Show:
+                        </span>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setOwnershipFilter('all');
+                            setActiveSectionFilter('ALL');
+                          }}
+                          className={`px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 border transition cursor-pointer ${
+                            ownershipFilter === 'all'
+                              ? 'bg-amber-500 text-slate-950 border-amber-400 shadow-xs'
+                              : 'bg-slate-950 hover:bg-slate-800 text-slate-300 border-slate-800'
+                          }`}
+                        >
+                          <span>All Cards</span>
+                          <span
+                            className={`px-1.5 py-0.2 rounded-full font-mono text-[10px] ${
+                              ownershipFilter === 'all'
+                                ? 'bg-slate-950/20 text-slate-950 font-extrabold'
+                                : 'bg-slate-800 text-slate-400'
+                            }`}
+                          >
+                            {counts.activeTotal}
+                          </span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setOwnershipFilter('owned');
+                            setActiveSectionFilter('ALL');
+                          }}
+                          className={`px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 border transition cursor-pointer ${
+                            ownershipFilter === 'owned'
+                              ? 'bg-emerald-500 text-slate-950 border-emerald-400 shadow-xs'
+                              : 'bg-slate-950 hover:bg-slate-800 text-emerald-300 border-emerald-500/30'
+                          }`}
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          <span>Owned Cards</span>
+                          <span
+                            className={`px-1.5 py-0.2 rounded-full font-mono text-[10px] ${
+                              ownershipFilter === 'owned'
+                                ? 'bg-slate-950/20 text-slate-950 font-extrabold'
+                                : 'bg-emerald-500/15 text-emerald-300'
+                            }`}
+                          >
+                            {ownership.totalOwned}
+                          </span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setOwnershipFilter('missing');
+                            setActiveSectionFilter('ALL');
+                          }}
+                          className={`px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 border transition cursor-pointer ${
+                            ownershipFilter === 'missing'
+                              ? 'bg-rose-500 text-white border-rose-400 shadow-xs'
+                              : 'bg-slate-950 hover:bg-slate-800 text-rose-300 border-rose-500/30'
+                          }`}
+                        >
+                          <ShoppingBag className="w-3.5 h-3.5" />
+                          <span>Need to Buy</span>
+                          <span
+                            className={`px-1.5 py-0.2 rounded-full font-mono text-[10px] ${
+                              ownershipFilter === 'missing'
+                                ? 'bg-slate-950/25 text-white font-extrabold'
+                                : 'bg-rose-500/15 text-rose-300'
+                            }`}
+                          >
+                            {ownership.totalMissing}
+                          </span>
+                        </button>
                       </div>
-                      <div className="flex items-center gap-1.5 text-xs">
+
+                      {ownershipFilter !== 'all' && filteredTotalCopies > 0 && (
                         <button
                           type="button"
                           onClick={() => {
-                            if (activeSecIdx <= 0) {
-                              setActiveSectionFilter(sectionKeys[sectionKeys.length - 1]);
-                            } else {
-                              setActiveSectionFilter(sectionKeys[activeSecIdx - 1]);
-                            }
+                            const exp = buildExportDecklist(ownershipFilter, {
+                              includeSetInfo: exportIncludeSetInfo,
+                              includeHeaders: exportIncludeHeaders
+                            });
+                            handleCopyText(exp.text, `quick_${ownershipFilter}`);
                           }}
-                          className="px-2.5 py-1 rounded-lg bg-slate-950 hover:bg-slate-800 border border-slate-700 text-slate-200 font-semibold cursor-pointer"
-                          title="Previous Deck Section"
+                          className="px-3 py-1.5 rounded-xl bg-slate-950 hover:bg-slate-800 border border-slate-700 text-slate-200 font-bold text-xs flex items-center gap-1.5 transition cursor-pointer"
+                          title={`Copy only ${ownershipFilter === 'owned' ? 'Owned' : 'Need to Buy'} cards to clipboard`}
                         >
-                          ◀ Prev Section
+                          {copiedType === `quick_${ownershipFilter}` ? (
+                            <>
+                              <Check className="w-3.5 h-3.5 text-emerald-400" />
+                              Copied {filteredTotalCopies}!
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="w-3.5 h-3.5 text-amber-400" />
+                              Copy {ownershipFilter === 'owned' ? 'Owned' : 'Need to Buy'} ({filteredTotalCopies})
+                            </>
+                          )}
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (activeSecIdx === -1 || activeSecIdx >= sectionKeys.length - 1) {
-                              setActiveSectionFilter(sectionKeys[0]);
-                            } else {
-                              setActiveSectionFilter(sectionKeys[activeSecIdx + 1]);
-                            }
-                          }}
-                          className="px-2.5 py-1 rounded-lg bg-slate-950 hover:bg-slate-800 border border-slate-700 text-slate-200 font-semibold cursor-pointer"
-                          title="Next Deck Section"
-                        >
-                          Next Section ▶
-                        </button>
-                        {activeSectionFilter !== 'ALL' && (
+                      )}
+                    </div>
+
+                    {sectionKeys.length > 0 && (
+                      <>
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="text-xs font-bold text-amber-300 flex items-center gap-2">
+                            <Layers className="w-4 h-4 text-amber-400" />
+                            <span>Sections</span>
+                          </div>
+                          <div className="flex items-center gap-1.5 text-xs">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (activeSecIdx <= 0) {
+                                  setActiveSectionFilter(sectionKeys[sectionKeys.length - 1]);
+                                } else {
+                                  setActiveSectionFilter(sectionKeys[activeSecIdx - 1]);
+                                }
+                              }}
+                              className="px-2.5 py-1 rounded-lg bg-slate-950 hover:bg-slate-800 border border-slate-700 text-slate-200 font-semibold cursor-pointer"
+                              title="Previous Deck Section"
+                            >
+                              ◀ Prev Section
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (activeSecIdx === -1 || activeSecIdx >= sectionKeys.length - 1) {
+                                  setActiveSectionFilter(sectionKeys[0]);
+                                } else {
+                                  setActiveSectionFilter(sectionKeys[activeSecIdx + 1]);
+                                }
+                              }}
+                              className="px-2.5 py-1 rounded-lg bg-slate-950 hover:bg-slate-800 border border-slate-700 text-slate-200 font-semibold cursor-pointer"
+                              title="Next Deck Section"
+                            >
+                              Next Section ▶
+                            </button>
+                            {effectiveSectionFilter !== 'ALL' && (
+                              <button
+                                type="button"
+                                onClick={() => setActiveSectionFilter('ALL')}
+                                className="px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-300 font-bold cursor-pointer"
+                              >
+                                Show All Sections
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1 sm:pb-0 sm:flex-wrap">
                           <button
                             type="button"
                             onClick={() => setActiveSectionFilter('ALL')}
-                            className="px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-300 font-bold cursor-pointer"
-                          >
-                            Show All Sections
-                          </button>
-                        )}
-                      </div>
-                    </div>
-
-                    <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1 sm:pb-0 sm:flex-wrap">
-                      <button
-                        type="button"
-                        onClick={() => setActiveSectionFilter('ALL')}
-                        className={`shrink-0 px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition cursor-pointer border ${
-                          activeSectionFilter === 'ALL'
-                            ? 'bg-amber-500 text-slate-950 border-amber-400 shadow-xs'
-                            : 'bg-slate-950 hover:bg-slate-800 text-slate-300 border-slate-800'
-                        }`}
-                      >
-                        <span>All Sections</span>
-                        <span
-                          className={`px-1.5 py-0.2 rounded-full font-mono text-[10px] ${
-                            activeSectionFilter === 'ALL'
-                              ? 'bg-slate-950/20 text-slate-950 font-extrabold'
-                              : 'bg-slate-800 text-slate-400'
-                          }`}
-                        >
-                          {counts.activeTotal}
-                        </span>
-                      </button>
-
-                      {Object.entries(groupedCards).map(([secTitle, secCards]) => {
-                        const secQty = secCards.reduce((s, c) => s + c.quantity, 0);
-                        const isSelected = activeSectionFilter === secTitle;
-                        return (
-                          <button
-                            key={secTitle}
-                            type="button"
-                            onClick={() =>
-                              setActiveSectionFilter(prev => (prev === secTitle ? 'ALL' : secTitle))
-                            }
                             className={`shrink-0 px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition cursor-pointer border ${
-                              isSelected
+                              effectiveSectionFilter === 'ALL'
                                 ? 'bg-amber-500 text-slate-950 border-amber-400 shadow-xs'
                                 : 'bg-slate-950 hover:bg-slate-800 text-slate-300 border-slate-800'
                             }`}
                           >
-                            <span>{secTitle}</span>
+                            <span>All Sections</span>
                             <span
                               className={`px-1.5 py-0.2 rounded-full font-mono text-[10px] ${
-                                isSelected
+                                effectiveSectionFilter === 'ALL'
                                   ? 'bg-slate-950/20 text-slate-950 font-extrabold'
                                   : 'bg-slate-800 text-slate-400'
                               }`}
                             >
-                              {secQty}
+                              {filteredTotalCopies}
                             </span>
                           </button>
-                        );
-                      })}
-                    </div>
+
+                          {Object.entries(groupedCards).map(([secTitle, secCards]) => {
+                            const secQty = secCards.reduce((s, c) => s + getDisplayedCardQty(c), 0);
+                            const isSelected = effectiveSectionFilter === secTitle;
+                            return (
+                              <button
+                                key={secTitle}
+                                type="button"
+                                onClick={() =>
+                                  setActiveSectionFilter(prev => (prev === secTitle ? 'ALL' : secTitle))
+                                }
+                                className={`shrink-0 px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition cursor-pointer border ${
+                                  isSelected
+                                    ? 'bg-amber-500 text-slate-950 border-amber-400 shadow-xs'
+                                    : 'bg-slate-950 hover:bg-slate-800 text-slate-300 border-slate-800'
+                                }`}
+                              >
+                                <span>{secTitle}</span>
+                                <span
+                                  className={`px-1.5 py-0.2 rounded-full font-mono text-[10px] ${
+                                    isSelected
+                                      ? 'bg-slate-950/20 text-slate-950 font-extrabold'
+                                      : 'bg-slate-800 text-slate-400'
+                                  }`}
+                                >
+                                  {secQty}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </>
+                    )}
                   </div>
                 );
               })()}
 
-              {Object.entries(groupedCards)
-                .filter(([groupTitle]) => activeSectionFilter === 'ALL' || groupTitle === activeSectionFilter)
-                .map(([groupTitle, groupItems]) => {
-                const groupCount = groupItems.reduce((s, i) => s + i.quantity, 0);
-                return (
+              {Object.keys(groupedCards).length === 0 ? (
+                <div className="rounded-2xl bg-slate-900/70 border border-slate-800 p-10 text-center space-y-3">
+                  <div className="text-sm font-bold text-slate-200">
+                    {ownershipFilter === 'missing'
+                      ? '🎉 No cards need to be bought — you own 100% of this deck!'
+                      : ownershipFilter === 'owned'
+                        ? 'No owned cards from your Vault match this deck yet.'
+                        : 'No matching cards found.'}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOwnershipFilter('all');
+                      setActiveSectionFilter('ALL');
+                    }}
+                    className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs transition cursor-pointer"
+                  >
+                    Show All Deck Cards ({counts.activeTotal})
+                  </button>
+                </div>
+              ) : (
+                Object.entries(groupedCards)
+                  .filter(
+                    ([groupTitle]) =>
+                      activeSectionFilter === 'ALL' ||
+                      !groupedCards[activeSectionFilter] ||
+                      groupTitle === activeSectionFilter
+                  )
+                  .map(([groupTitle, groupItems]) => {
+                    const groupCount = groupItems.reduce((s, i) => s + getDisplayedCardQty(i), 0);
+                    return (
                   <div key={groupTitle} className="rounded-2xl bg-slate-900/90 border border-slate-800 p-4 space-y-3">
                     <div className="flex items-center justify-between border-b border-slate-800 pb-2.5">
                       <h3 className="font-bold text-sm text-amber-300 flex items-center gap-2">
@@ -4445,7 +4664,8 @@ export const DecksView: React.FC<DecksViewProps> = ({
                     </div>
                   </div>
                 );
-              })}
+              })
+              )}
 
               {/* INLINE SECTION IN DECKLIST: CARDS THAT NEED TO BE BOUGHT TO FINISH THIS DECK */}
               <div className="rounded-2xl bg-slate-900 border border-rose-500/35 p-5">
@@ -5013,6 +5233,235 @@ export const DecksView: React.FC<DecksViewProps> = ({
         onSelectCardZoom={c => setZoomedDeckCard(c)}
         onOpenFullOptimizer={() => setActiveSubTab('analytics')}
       />
+
+      {showExportModal && (() => {
+        const exportData = buildExportDecklist(exportFilter, {
+          includeSetInfo: exportIncludeSetInfo,
+          includeHeaders: exportIncludeHeaders
+        });
+        const filterLabel =
+          exportFilter === 'owned'
+            ? 'Owned Cards'
+            : exportFilter === 'missing'
+              ? 'Need to Buy Cards'
+              : 'All Deck Cards';
+
+        return (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 backdrop-blur-sm p-4"
+            onClick={() => setShowExportModal(false)}
+          >
+            <div
+              className="bg-slate-900 border border-slate-700/80 rounded-2xl max-w-2xl w-full max-h-[90vh] flex flex-col shadow-2xl overflow-hidden"
+              onClick={e => e.stopPropagation()}
+            >
+              {/* Modal Header */}
+              <div className="flex items-center justify-between px-5 py-4 border-b border-slate-800">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="p-2 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-400 shrink-0">
+                    <Download className="w-5 h-5" />
+                  </div>
+                  <div className="min-w-0">
+                    <h3 className="text-base font-bold text-slate-100 truncate">
+                      Export &amp; Copy Decklist
+                    </h3>
+                    <p className="text-xs text-slate-400 truncate">
+                      {deck.name} — filter cards and copy just what you need
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowExportModal(false)}
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-100 hover:bg-slate-800 transition cursor-pointer"
+                  title="Close"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              {/* Modal Body */}
+              <div className="p-5 overflow-y-auto space-y-4 flex-1">
+                {/* Export Filter Selector */}
+                <div className="space-y-1.5">
+                  <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
+                    <Filter className="w-3.5 h-3.5 text-amber-400" />
+                    <span>Filter Cards to Export</span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setExportFilter('all')}
+                      className={`p-3 rounded-xl border text-left transition cursor-pointer ${
+                        exportFilter === 'all'
+                          ? 'bg-amber-500/15 border-amber-400 text-slate-100 ring-1 ring-amber-400/40'
+                          : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-700'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-bold text-xs">All Deck Cards</span>
+                        <span className="px-1.5 py-0.5 rounded-full bg-slate-800 text-amber-300 font-mono text-[10px] font-bold">
+                          {counts.activeTotal}
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-slate-400 mt-1">
+                        Full decklist
+                      </div>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setExportFilter('owned')}
+                      className={`p-3 rounded-xl border text-left transition cursor-pointer ${
+                        exportFilter === 'owned'
+                          ? 'bg-emerald-500/15 border-emerald-400 text-emerald-100 ring-1 ring-emerald-400/40'
+                          : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-emerald-500/40'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-bold text-xs flex items-center gap-1 text-emerald-300">
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          Owned Cards
+                        </span>
+                        <span className="px-1.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 font-mono text-[10px] font-bold">
+                          {ownership.totalOwned}
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-slate-400 mt-1">
+                        Only cards in your Vault
+                      </div>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setExportFilter('missing')}
+                      className={`p-3 rounded-xl border text-left transition cursor-pointer ${
+                        exportFilter === 'missing'
+                          ? 'bg-rose-500/15 border-rose-400 text-rose-100 ring-1 ring-rose-400/40'
+                          : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-rose-500/40'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-bold text-xs flex items-center gap-1 text-rose-300">
+                          <ShoppingBag className="w-3.5 h-3.5" />
+                          Need to Buy
+                        </span>
+                        <span className="px-1.5 py-0.5 rounded-full bg-rose-500/20 text-rose-300 font-mono text-[10px] font-bold">
+                          {ownership.totalMissing}
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-slate-400 mt-1">
+                        Missing &amp; buy list cards
+                      </div>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Format Options */}
+                <div className="flex flex-wrap items-center gap-4 px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-xs">
+                  <label className="inline-flex items-center gap-2 text-slate-300 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={exportIncludeSetInfo}
+                      onChange={e => setExportIncludeSetInfo(e.target.checked)}
+                      className="rounded border-slate-700 bg-slate-900 text-amber-500 focus:ring-amber-500"
+                    />
+                    <span>Include set &amp; collector #</span>
+                  </label>
+                  <label className="inline-flex items-center gap-2 text-slate-300 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={exportIncludeHeaders}
+                      onChange={e => setExportIncludeHeaders(e.target.checked)}
+                      className="rounded border-slate-700 bg-slate-900 text-amber-500 focus:ring-amber-500"
+                    />
+                    <span>Include section headers (Commander / Deck / Sideboard)</span>
+                  </label>
+                </div>
+
+                {/* Live Preview */}
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-semibold text-slate-300">
+                      Preview — {filterLabel}
+                    </span>
+                    <span className="font-mono text-[11px] text-slate-400">
+                      {exportData.totalCopies} card{exportData.totalCopies === 1 ? '' : 's'} ({exportData.uniqueCards} unique)
+                    </span>
+                  </div>
+
+                  {exportData.totalCopies === 0 ? (
+                    <div className="rounded-xl bg-slate-950 border border-slate-800 p-8 text-center text-xs text-slate-400">
+                      {exportFilter === 'missing'
+                        ? '🎉 You already own 100% of this deck — 0 cards need to be bought!'
+                        : exportFilter === 'owned'
+                          ? 'No owned cards from your Vault match this deck yet.'
+                          : 'This deck has no cards to export yet.'}
+                    </div>
+                  ) : (
+                    <textarea
+                      readOnly
+                      value={exportData.text}
+                      rows={11}
+                      onFocus={e => e.currentTarget.select()}
+                      className="w-full rounded-xl bg-slate-950 border border-slate-800 p-3 font-mono text-xs text-slate-200 leading-relaxed focus:outline-none focus:border-amber-500/60 resize-y"
+                    />
+                  )}
+                </div>
+              </div>
+
+              {/* Modal Footer */}
+              <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-3.5 bg-slate-950/80 border-t border-slate-800">
+                <button
+                  type="button"
+                  disabled={exportData.totalCopies === 0}
+                  onClick={() => handleDownloadExportTxt(exportData.text, exportFilter)}
+                  className="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed border border-slate-700 text-slate-200 font-semibold text-xs flex items-center gap-1.5 transition cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5 text-amber-400" />
+                  Download .txt
+                </button>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowExportModal(false)}
+                    className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold text-xs transition cursor-pointer"
+                  >
+                    Close
+                  </button>
+                  <button
+                    type="button"
+                    disabled={exportData.totalCopies === 0}
+                    onClick={() => handleCopyText(exportData.text, `export_modal_${exportFilter}`)}
+                    className={`px-4 py-2 rounded-xl font-bold text-xs flex items-center gap-1.5 shadow-md transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                      copiedType === `export_modal_${exportFilter}`
+                        ? 'bg-emerald-500 text-slate-950'
+                        : exportFilter === 'missing'
+                          ? 'bg-rose-500 hover:bg-rose-400 text-white'
+                          : exportFilter === 'owned'
+                            ? 'bg-emerald-500 hover:bg-emerald-400 text-slate-950'
+                            : 'bg-amber-500 hover:bg-amber-400 text-slate-950'
+                    }`}
+                  >
+                    {copiedType === `export_modal_${exportFilter}` ? (
+                      <>
+                        <Check className="w-4 h-4" />
+                        Copied {exportData.totalCopies} Card{exportData.totalCopies === 1 ? '' : 's'}!
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-4 h-4" />
+                        Copy {filterLabel} ({exportData.totalCopies})
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 };

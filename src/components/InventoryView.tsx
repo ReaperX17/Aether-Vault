@@ -900,7 +900,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                     <th className="py-2 px-3 text-right text-sky-400">TCGplayer</th>
                     <th className="py-2 px-3 text-right text-amber-400">Card Kingdom</th>
                     <th className="py-2 px-3 text-right">Added / Updated</th>
-                    <th className="py-2 px-3 text-right">Remove</th>
+                    <th className="py-2 px-3 text-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-800/60">
@@ -1022,42 +1022,33 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
 
                         <td className="py-2 px-3 text-right whitespace-nowrap">
                           <div className="inline-flex items-center gap-1.5">
-                            {targetDeck && (
-                              <>
-                                {getCommanderOrBackgroundRole(item) && (
-                                  <button
-                                    type="button"
-                                    disabled={addingCardId === item.id}
-                                    onClick={() => handleQuickAddToDeck(item, targetDeck.id, 'commander')}
-                                    className="px-2 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/35 border border-amber-500/45 text-amber-300 font-bold text-[11px] flex items-center gap-1 cursor-pointer"
-                                    title={`Set ${item.name} as Commander / Background of ${targetDeck.name}`}
-                                  >
-                                    <span>👑</span>
-                                    <span>
-                                      {getCommanderOrBackgroundRole(item) === 'background' ? 'Set BG' : 'Set Cmdr'}
-                                    </span>
-                                  </button>
-                                )}
-                                <button
-                                  type="button"
-                                  disabled={addingCardId === item.id}
-                                  onClick={() => handleQuickAddToDeck(item)}
-                                  className="px-2 py-1 rounded-lg bg-sky-500/20 hover:bg-sky-500/35 border border-sky-500/40 text-sky-300 font-bold text-[11px] flex items-center gap-1 cursor-pointer"
-                                  title={`Add 1x ${item.name} to ${targetDeck.name} (${targetBoard})`}
-                                >
-                                  {justAddedDeckMap[item.id] ? (
-                                    <>
-                                      <Check className="w-3 h-3 text-emerald-400" />
-                                      <span className="text-emerald-300">Added!</span>
-                                    </>
-                                  ) : (
-                                    <>
-                                      <Swords className="w-3 h-3" />
-                                      <span>+ Deck</span>
-                                    </>
-                                  )}
-                                </button>
-                              </>
+                            {decks.length > 0 && (
+                              <select
+                                value=""
+                                disabled={addingCardId === item.id}
+                                onChange={e => {
+                                  const chosenDeckId = Number(e.target.value);
+                                  if (chosenDeckId > 0) {
+                                    handleQuickAddToDeck(item, chosenDeckId, 'mainboard');
+                                  }
+                                }}
+                                aria-label={`Add ${item.name} to a deck`}
+                                title={`Choose a deck to add 1x ${item.name}`}
+                                className={`px-2 py-1 rounded-lg border text-[11px] font-bold cursor-pointer focus:outline-none max-w-[140px] transition ${
+                                  justAddedDeckMap[item.id]
+                                    ? 'bg-emerald-500/20 border-emerald-400/60 text-emerald-300'
+                                    : 'bg-sky-500/15 hover:bg-sky-500/25 border-sky-500/40 text-sky-300'
+                                }`}
+                              >
+                                <option value="" className="bg-slate-900 text-slate-200">
+                                  {justAddedDeckMap[item.id] ? '✓ Added!' : '+ Add to Deck'}
+                                </option>
+                                {decks.map(d => (
+                                  <option key={d.id} value={d.id} className="bg-slate-900 text-slate-100">
+                                    ⚔️ {d.name} ({d.counts.activeTotal}/{d.counts.targetTotal})
+                                  </option>
+                                ))}
+                              </select>
                             )}
                             <button
                               type="button"

@@ -707,7 +707,7 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
                     <div className="col-span-2 sm:col-span-1 p-3 rounded-xl bg-slate-950/90 border border-slate-800">
                       <div className="text-[10px] uppercase text-sky-400 font-bold">Deck Value</div>
                       <div className="text-sm font-black font-mono text-sky-300 mt-0.5">
-                        TCG: {formatUsd(analysis.valuation.totalTcg)}
+                        TCG: {formatUsd(analysis.valuation.tcg)}
                       </div>
                     </div>
                   </div>
@@ -841,22 +841,16 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
 
         <CardZoomModal
           card={activeZoomCard}
-          isOpen={zoomCardIndex !== null}
+          cardsList={activeZoomList}
           onClose={() => setZoomCardIndex(null)}
-          currentIndex={zoomCardIndex ?? undefined}
-          totalCards={activeZoomList.length}
-          onPrev={
-            zoomCardIndex !== null && zoomCardIndex > 0
-              ? () => setZoomCardIndex(zoomCardIndex - 1)
-              : undefined
-          }
-          onNext={
-            zoomCardIndex !== null && zoomCardIndex < activeZoomList.length - 1
-              ? () => setZoomCardIndex(zoomCardIndex + 1)
-              : undefined
-          }
-          sections={zoomContext === 'deck' ? deckZoomSections : undefined}
-          onJumpToIndex={idx => setZoomCardIndex(idx)}
+          onSelectCard={next => {
+            const idx = activeZoomList.findIndex(c =>
+              next.id !== undefined && c.id !== undefined
+                ? c.id === next.id
+                : c.scryfall_id === next.scryfall_id && c.finish === next.finish
+            );
+            if (idx >= 0) setZoomCardIndex(idx);
+          }}
         />
         {cloneModalElement}
       </div>
@@ -1221,20 +1215,16 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
 
         <CardZoomModal
           card={activeZoomCard}
-          isOpen={zoomCardIndex !== null}
+          cardsList={activeZoomList}
           onClose={() => setZoomCardIndex(null)}
-          currentIndex={zoomCardIndex ?? undefined}
-          totalCards={activeZoomList.length}
-          onPrev={
-            zoomCardIndex !== null && zoomCardIndex > 0
-              ? () => setZoomCardIndex(zoomCardIndex - 1)
-              : undefined
-          }
-          onNext={
-            zoomCardIndex !== null && zoomCardIndex < activeZoomList.length - 1
-              ? () => setZoomCardIndex(zoomCardIndex + 1)
-              : undefined
-          }
+          onSelectCard={next => {
+            const idx = activeZoomList.findIndex(c =>
+              next.id !== undefined && c.id !== undefined
+                ? c.id === next.id
+                : c.scryfall_id === next.scryfall_id && c.finish === next.finish
+            );
+            if (idx >= 0) setZoomCardIndex(idx);
+          }}
         />
         {cloneModalElement}
       </div>

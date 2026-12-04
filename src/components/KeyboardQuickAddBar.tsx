@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useMemo } from 'react';
+import React, { useState, useEffect, useRef, useMemo, useDeferredValue } from 'react';
 import {
   Search,
   Plus,
@@ -55,7 +55,7 @@ function parseLeadingQty(raw: string): { parsedQty: number | null; cleanQuery: s
   return { parsedQty: null, cleanQuery: raw.trim() };
 }
 
-export const KeyboardQuickAddBar: React.FC<KeyboardQuickAddBarProps> = ({
+export const KeyboardQuickAddBar: React.FC<KeyboardQuickAddBarProps> = React.memo(({
   mode,
   locations = ['Main Binder', 'Commander Box', 'Staples Binder', 'Trade Binder'],
   defaultLocation = 'Main Binder',
@@ -71,6 +71,7 @@ export const KeyboardQuickAddBar: React.FC<KeyboardQuickAddBarProps> = ({
 
   const cardListRef = useRef<HTMLDivElement>(null);
   const setListRef = useRef<HTMLDivElement>(null);
+  const localAbortRef = useRef<AbortController | null>(null);
   const searchAbortRef = useRef<AbortController | null>(null);
   const searchReqIdRef = useRef<number>(0);
   const printingsReqIdRef = useRef<number>(0);
@@ -155,10 +156,13 @@ export const KeyboardQuickAddBar: React.FC<KeyboardQuickAddBarProps> = ({
     setVisiblePrintingLimit(100);
   }, [setFilterText, printings]);
 
-  // Search Scryfall / local catalog as user types in Step 1 (0ms client cache + instant prefix narrowing + race-free aborting)
+  // Two-stage instant search in Step 1:
+  // Stage 1 (35ms): Sub-1ms server in-memory local catalog hit for instant dropdown population
+  // Stage 2 (300ms): Live Scryfall enrichment after typing pauses (merges any newer/uncached cards without resetting your highlight)
   useEffect(() => {
     const qLower = cleanQuery.toLowerCase();
     if (!cleanQuery || cleanQuery.length < 2) {
+      localAbortRef.current?.abort();
       searchAbortRef.current?.abort();
       searchReqIdRef.current++;
       setCardResults([]);
@@ -170,9 +174,10 @@ export const KeyboardQuickAddBar: React.FC<KeyboardQuickAddBarProps> = ({
       return;
     }
 
-    // 1. Instant 0ms hit from client-side memory cache
+    // 0. Instant 0ms hit from client-side memory cache (already live-enriched)
     const cached = cardSearchClientCache.get(qLower);
     if (cached) {
+      localAbortRef.current?.abort();
       searchAbortRef.current?.abort();
       searchReqIdRef.current++;
       setCardResults(cached);
@@ -181,7 +186,7 @@ export const KeyboardQuickAddBar: React.FC<KeyboardQuickAddBarProps> = ({
       return;
     }
 
-    // 2. Instant client-side narrowing from currently displayed results while live search fetches
+    // 0b. Instant client-side narrowing from currently displayed results
     setCardResults(prev => {
       if (prev.length === 0) return prev;
       const narrowed = prev.filter(c => c.name.toLowerCase().includes(qLower));
@@ -197,8 +202,35 @@ export const KeyboardQuickAddBar: React.FC<KeyboardQuickAddBarProps> = ({
     });
 
     const reqId = ++searchReqIdRef.current;
+    const isAdvanced = /[=:<>()!"]|\bOR\b|^-/.test(cleanQuery);
     setLoadingCards(true);
-    const timer = setTimeout(async () => {
+
+    let localTimer: ReturnType<typeof setTimeout> | null = null;
+    if (!isAdvanced) {
+      localTimer = setTimeout(async () => {
+        localAbortRef.current?.abort();
+        const controller = new AbortController();
+        localAbortRef.current = controller;
+        try {
+          const res = await fetch(
+            `/api/scryfall/search?q=${encodeURIComponent(cleanQuery)}&limit=25&local=1`,
+            { signal: controller.signal }
+          );
+          if (!res.ok) return;
+          const json = await res.json();
+          if (reqId !== searchReqIdRef.current) return;
+          const localList: MtgCard[] = (json.data || []).slice(0, 25);
+          if (localList.length > 0) {
+            setCardResults(localList);
+            setCardHighlightIdx(0);
+          }
+        } catch {
+          // ignore aborts or transient errors
+        }
+      }, 35);
+    }
+
+    const liveTimer = setTimeout(async () => {
       searchAbortRef.current?.abort();
       const controller = new AbortController();
       searchAbortRef.current = controller;
@@ -215,7 +247,7 @@ export const KeyboardQuickAddBar: React.FC<KeyboardQuickAddBarProps> = ({
         }
         cardSearchClientCache.set(qLower, list);
         setCardResults(list);
-        setCardHighlightIdx(0);
+        setCardHighlightIdx(prev => (prev < list.length ? prev : 0));
       } catch (err: any) {
         if (err?.name === 'AbortError') return;
       } finally {
@@ -223,9 +255,11 @@ export const KeyboardQuickAddBar: React.FC<KeyboardQuickAddBarProps> = ({
           setLoadingCards(false);
         }
       }
-    }, 180);
+    }, isAdvanced ? 220 : 300);
+
     return () => {
-      clearTimeout(timer);
+      if (localTimer) clearTimeout(localTimer);
+      clearTimeout(liveTimer);
     };
   }, [cleanQuery]);
 
@@ -243,9 +277,11 @@ export const KeyboardQuickAddBar: React.FC<KeyboardQuickAddBarProps> = ({
     if (el) el.scrollIntoView({ block: 'nearest' });
   }, [setHighlightIdx, activeStep]);
 
+  const deferredSetFilter = useDeferredValue(setFilterText);
+
   // Filtered & ranked printings in Step 2 dropdown (supports multi-token queries like "blb 266", "m21 #265", "alpha", "unfinity")
   const filteredPrintings = useMemo(() => {
-    const raw = setFilterText.trim().toLowerCase();
+    const raw = deferredSetFilter.trim().toLowerCase();
     if (!raw) return printings;
     const tokens = raw
       .split(/\s+/)
@@ -289,7 +325,7 @@ export const KeyboardQuickAddBar: React.FC<KeyboardQuickAddBarProps> = ({
 
     scored.sort((a, b) => (a.score !== b.score ? a.score - b.score : a.origIdx - b.origIdx));
     return scored.map(x => x.p);
-  }, [printings, setFilterText]);
+  }, [printings, deferredSetFilter]);
 
   const visiblePrintings = useMemo(
     () => filteredPrintings.slice(0, visiblePrintingLimit),
@@ -1044,4 +1080,4 @@ export const KeyboardQuickAddBar: React.FC<KeyboardQuickAddBarProps> = ({
       )}
     </div>
   );
-};
+});

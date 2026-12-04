@@ -482,29 +482,31 @@ function sendJson(res, status, payload, extraHeaders = {}) {
     invalidateDataCache(res.__reqPath || 'mutation', true, res.__clientId || null);
   }
   const rawBody = JSON.stringify(payload);
-  if (res.__acceptGzip && rawBody.length > 1024) {
-    try {
-      const compressed = zlib.gzipSync(rawBody);
-      res.writeHead(status, {
-        'Content-Type': 'application/json; charset=utf-8',
-        'Content-Encoding': 'gzip',
-        'Vary': 'Accept-Encoding',
-        'Cache-Control': 'no-store',
-        ...getSecurityHeaders(isProd),
-        ...extraHeaders
-      });
-      res.end(compressed);
-      return;
-    } catch {
-      // Fall back to uncompressed JSON below
-    }
-  }
-  res.writeHead(status, {
+  const baseHeaders = {
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store',
     ...getSecurityHeaders(isProd),
     ...extraHeaders
-  });
+  };
+  if (res.__acceptGzip && rawBody.length > 1024) {
+    // Non-blocking libuv threadpool gzip so large responses never stall concurrent search requests
+    zlib.gzip(rawBody, { level: 4 }, (err, compressed) => {
+      if (res.writableEnded) return;
+      if (!err && compressed) {
+        res.writeHead(status, {
+          ...baseHeaders,
+          'Content-Encoding': 'gzip',
+          'Vary': 'Accept-Encoding'
+        });
+        res.end(compressed);
+      } else {
+        res.writeHead(status, baseHeaders);
+        res.end(rawBody);
+      }
+    });
+    return;
+  }
+  res.writeHead(status, baseHeaders);
   res.end(rawBody);
 }
 
@@ -2264,7 +2266,8 @@ async function handleApi(req, res, url) {
       const q = url.searchParams.get('q') || '';
       const page = Number(url.searchParams.get('page') || 1);
       const limit = Number(url.searchParams.get('limit') || 50);
-      const result = await searchScryfallCards(q, page, limit);
+      const localOnly = url.searchParams.get('local') === '1';
+      const result = await searchScryfallCards(q, page, limit, { localOnly });
 
       // Attach owned counts from cached per-user inventory map (0.01ms instead of scanning 5,000+ rows per keystroke!)
       const ownedMap = getCachedOwnedMap(userId);

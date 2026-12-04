@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback, useRef } from 'react';
+import React, { Suspense, lazy, useEffect, useState, useCallback, useRef } from 'react';
 import {
   LayoutDashboard,
   FolderOpen,
@@ -28,15 +28,31 @@ import {
   Globe
 } from 'lucide-react';
 import { BoardType, DashboardData, DeckSummary, InventoryItem, NetworkInfo, UserProfile } from './types';
-import { DashboardView } from './components/DashboardView';
-import { InventoryView } from './components/InventoryView';
-import { DecksView } from './components/DecksView';
-import { CommunityView } from './components/CommunityView';
-import { WhyAetherVaultView } from './components/WhyAetherVaultView';
 import { AetherVaultLogo } from './components/AetherVaultLogo';
-import { CardSearchModal } from './components/CardSearchModal';
-import { ImportExportModal } from './components/ImportExportModal';
 import { formatUsd } from './components/PriceBadge';
+
+// Code-split heavy views & modals so initial page load only parses the active screen
+const DashboardView = lazy(() =>
+  import('./components/DashboardView').then(m => ({ default: m.DashboardView }))
+);
+const InventoryView = lazy(() =>
+  import('./components/InventoryView').then(m => ({ default: m.InventoryView }))
+);
+const DecksView = lazy(() =>
+  import('./components/DecksView').then(m => ({ default: m.DecksView }))
+);
+const CommunityView = lazy(() =>
+  import('./components/CommunityView').then(m => ({ default: m.CommunityView }))
+);
+const WhyAetherVaultView = lazy(() =>
+  import('./components/WhyAetherVaultView').then(m => ({ default: m.WhyAetherVaultView }))
+);
+const CardSearchModal = lazy(() =>
+  import('./components/CardSearchModal').then(m => ({ default: m.CardSearchModal }))
+);
+const ImportExportModal = lazy(() =>
+  import('./components/ImportExportModal').then(m => ({ default: m.ImportExportModal }))
+);
 
 const AVATAR_COLOR_MAP: Record<string, { bg: string; text: string; border: string; dot: string }> = {
   amber: { bg: 'bg-amber-500/20', text: 'text-amber-300', border: 'border-amber-500/40', dot: 'bg-amber-400' },
@@ -1285,6 +1301,11 @@ export const App: React.FC = () => {
 
       {/* Main Content Area */}
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 pt-5 pb-28 md:py-7">
+        <Suspense
+          fallback={
+            <div className="py-16 text-center text-xs text-slate-400">Loading view...</div>
+          }
+        >
         {(activeTab === 'about' || (!isAuthenticated && activeTab !== 'community')) && (
           <WhyAetherVaultView
             isAuthenticated={isAuthenticated}
@@ -1379,6 +1400,7 @@ export const App: React.FC = () => {
             }}
           />
         )}
+        </Suspense>
       </main>
 
       {/* Official Wizards of the Coast Fan Content Policy & Attribution Footer */}
@@ -1786,32 +1808,40 @@ export const App: React.FC = () => {
         </div>
       )}
 
-      {/* Global Scryfall Search & Add Modal */}
-      <CardSearchModal
-        isOpen={searchModalOpen}
-        onClose={() => setSearchModalOpen(false)}
-        defaultTarget={searchModalTarget}
-        defaultDeckId={searchModalDeckId}
-        defaultBoard={searchModalBoard}
-        decks={decks}
-        locations={allBinderLocations}
-        onCardAdded={fetchAllData}
-      />
+      {/* Global Scryfall Search & Add Modal (mounted only when open) */}
+      {searchModalOpen && (
+        <Suspense fallback={null}>
+          <CardSearchModal
+            isOpen={searchModalOpen}
+            onClose={() => setSearchModalOpen(false)}
+            defaultTarget={searchModalTarget}
+            defaultDeckId={searchModalDeckId}
+            defaultBoard={searchModalBoard}
+            decks={decks}
+            locations={allBinderLocations}
+            onCardAdded={fetchAllData}
+          />
+        </Suspense>
+      )}
 
-      {/* Bulk Import Modal */}
-      <ImportExportModal
-        isOpen={importModalOpen}
-        onClose={() => setImportModalOpen(false)}
-        decks={decks}
-        locations={allBinderLocations}
-        onImportComplete={newDeckId => {
-          fetchAllData();
-          if (newDeckId) {
-            setSelectedDeckId(newDeckId);
-            setActiveTab('decks');
-          }
-        }}
-      />
+      {/* Bulk Import Modal (mounted only when open) */}
+      {importModalOpen && (
+        <Suspense fallback={null}>
+          <ImportExportModal
+            isOpen={importModalOpen}
+            onClose={() => setImportModalOpen(false)}
+            decks={decks}
+            locations={allBinderLocations}
+            onImportComplete={newDeckId => {
+              fetchAllData();
+              if (newDeckId) {
+                setSelectedDeckId(newDeckId);
+                setActiveTab('decks');
+              }
+            }}
+          />
+        </Suspense>
+      )}
 
       {/* Standalone Desktop Launcher Modal */}
       {standaloneModalOpen && (

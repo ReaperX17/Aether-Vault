@@ -9,7 +9,7 @@ const COLOR_STYLES: Record<string, { bg: string; text: string; border: string; l
   C: { bg: 'bg-slate-400', text: 'text-slate-950', border: 'border-slate-300', label: 'Colorless' }
 };
 
-export const ManaSymbol: React.FC<{ symbol: string; size?: 'sm' | 'md' }> = ({ symbol, size = 'sm' }) => {
+export const ManaSymbol: React.FC<{ symbol: string; size?: 'sm' | 'md' }> = React.memo(({ symbol, size = 'sm' }) => {
   const clean = symbol.replace(/[{}]/g, '').toUpperCase();
   const dim = size === 'sm' ? 'w-5 h-5 text-[11px]' : 'w-6 h-6 text-xs';
 
@@ -51,11 +51,13 @@ export const ManaSymbol: React.FC<{ symbol: string; size?: 'sm' | 'md' }> = ({ s
       {clean}
     </span>
   );
-};
+});
 
-export const ManaCost: React.FC<{ cost?: string | null; size?: 'sm' | 'md' }> = ({ cost, size = 'sm' }) => {
+const MANA_SYMBOL_RE = /\{[^}]+\}/g;
+
+export const ManaCost: React.FC<{ cost?: string | null; size?: 'sm' | 'md' }> = React.memo(({ cost, size = 'sm' }) => {
   if (!cost) return null;
-  const matches = cost.match(/\{[^}]+\}/g);
+  const matches = cost.match(MANA_SYMBOL_RE);
   if (!matches || matches.length === 0) return null;
 
   return (
@@ -65,14 +67,15 @@ export const ManaCost: React.FC<{ cost?: string | null; size?: 'sm' | 'md' }> = 
       ))}
     </div>
   );
-};
+});
 
-export const ColorIdentityBadges: React.FC<{ colors?: string[]; size?: 'sm' | 'md' }> = ({ colors = [], size = 'sm' }) => {
+const COLOR_ORDER = ['W', 'U', 'B', 'R', 'G'];
+
+export const ColorIdentityBadges: React.FC<{ colors?: string[]; size?: 'sm' | 'md' }> = React.memo(({ colors = [], size = 'sm' }) => {
   if (!colors || colors.length === 0) {
     return <ManaSymbol symbol="C" size={size} />;
   }
-  const order = ['W', 'U', 'B', 'R', 'G'];
-  const sorted = [...colors].sort((a, b) => order.indexOf(a) - order.indexOf(b));
+  const sorted = [...colors].sort((a, b) => COLOR_ORDER.indexOf(a) - COLOR_ORDER.indexOf(b));
   return (
     <div className="inline-flex items-center gap-1">
       {sorted.map(c => (
@@ -80,4 +83,4 @@ export const ColorIdentityBadges: React.FC<{ colors?: string[]; size?: 'sm' | 'm
       ))}
     </div>
   );
-};
+});

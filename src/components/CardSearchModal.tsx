@@ -50,6 +50,7 @@ export const CardSearchModal: React.FC<CardSearchModalProps> = ({
   const [addedMap, setAddedMap] = useState<Record<string, number>>({});
   const [addedBuylistMap, setAddedBuylistMap] = useState<Record<string, number>>({});
   const [printingModalCard, setPrintingModalCard] = useState<MtgCard | null>(null);
+  const localAbortRef = useRef<AbortController | null>(null);
   const searchAbortRef = useRef<AbortController | null>(null);
   const searchReqIdRef = useRef<number>(0);
 
@@ -62,9 +63,11 @@ export const CardSearchModal: React.FC<CardSearchModalProps> = ({
 
   useEffect(() => {
     if (!isOpen) return;
-    const key = query.trim().toLowerCase();
+    const trimmed = query.trim();
+    const key = trimmed.toLowerCase();
     const cached = modalSearchCache.get(key);
     if (cached) {
+      localAbortRef.current?.abort();
       searchAbortRef.current?.abort();
       searchReqIdRef.current++;
       setResults(cached.data);
@@ -72,19 +75,55 @@ export const CardSearchModal: React.FC<CardSearchModalProps> = ({
       setLoading(false);
       return;
     }
-    const timer = setTimeout(() => {
-      runSearch(query);
-    }, 200);
-    return () => clearTimeout(timer);
+
+    const reqId = ++searchReqIdRef.current;
+    const isAdvanced = /[=:<>()!"]|\bOR\b|^-/.test(trimmed);
+
+    // Stage 1: Instant local catalog results in <20ms so modal never stalls on typing
+    let localTimer: ReturnType<typeof setTimeout> | null = null;
+    if (!isAdvanced) {
+      localTimer = setTimeout(async () => {
+        localAbortRef.current?.abort();
+        const controller = new AbortController();
+        localAbortRef.current = controller;
+        try {
+          const res = await fetch(
+            `/api/scryfall/search?q=${encodeURIComponent(trimmed)}&limit=36&local=1`,
+            { signal: controller.signal }
+          );
+          if (!res.ok) return;
+          const data = await res.json();
+          if (reqId !== searchReqIdRef.current) return;
+          const list: MtgCard[] = data.data || [];
+          if (list.length > 0 || !trimmed) {
+            setResults(list);
+            setSource('local_cache');
+            setLoading(false);
+          }
+        } catch {
+          // ignore abort
+        }
+      }, trimmed ? 40 : 0);
+    }
+
+    // Stage 2: Live Scryfall enrichment after user pauses typing
+    const liveTimer = setTimeout(() => {
+      if (!trimmed) return;
+      runSearch(trimmed, reqId);
+    }, isAdvanced ? 220 : 320);
+
+    return () => {
+      if (localTimer) clearTimeout(localTimer);
+      clearTimeout(liveTimer);
+    };
   }, [query, isOpen]);
 
-  async function runSearch(q: string) {
+  async function runSearch(q: string, reqId: number) {
     const key = q.trim().toLowerCase();
-    const reqId = ++searchReqIdRef.current;
     searchAbortRef.current?.abort();
     const controller = new AbortController();
     searchAbortRef.current = controller;
-    setLoading(true);
+    setLoading(prev => prev || results.length === 0);
     try {
       const res = await fetch(`/api/scryfall/search?q=${encodeURIComponent(q)}&limit=40`, {
         signal: controller.signal

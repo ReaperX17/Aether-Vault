@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useDeferredValue, useEffect, useMemo, useState } from 'react';
 import { X, Sparkles, Check, Loader2, Search } from 'lucide-react';
 import { MtgCard } from '../types';
 import { formatUsd } from './PriceBadge';
@@ -58,8 +58,10 @@ export const PrintingPickerModal: React.FC<PrintingPickerModalProps> = ({
     setVisibleLimit(60);
   }, [searchText, cardName]);
 
+  const deferredSearchText = useDeferredValue(searchText);
+
   const filteredPrintings = useMemo(() => {
-    const raw = searchText.trim().toLowerCase();
+    const raw = deferredSearchText.trim().toLowerCase();
     if (!raw) return printings;
     const tokens = raw
       .split(/\s+/)
@@ -103,7 +105,7 @@ export const PrintingPickerModal: React.FC<PrintingPickerModalProps> = ({
 
     scored.sort((a, b) => (a.score !== b.score ? a.score - b.score : a.origIdx - b.origIdx));
     return scored.map(x => x.p);
-  }, [printings, searchText]);
+  }, [printings, deferredSearchText]);
 
   const visiblePrintings = useMemo(
     () => filteredPrintings.slice(0, visibleLimit),

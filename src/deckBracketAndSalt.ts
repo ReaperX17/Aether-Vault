@@ -1152,6 +1152,28 @@ const CARD_SALT_SCORES: Record<string, { score: number; reason: string }> = {
   'sol ring': { score: 1.65, reason: 'Turn-1 fast mana staple.' }
 };
 
+export function getGameChangerInfo(card: {
+  name?: string;
+  game_changer?: boolean;
+}): { category: string; reason: string } | null {
+  const rawName = (card?.name || '').trim();
+  if (!rawName) return null;
+  const lower = rawName.toLowerCase();
+  const direct = OFFICIAL_WOTC_GAME_CHANGERS[lower];
+  if (direct) return direct;
+  if (lower.includes('//')) {
+    const front = OFFICIAL_WOTC_GAME_CHANGERS[lower.split('//')[0].trim()];
+    if (front) return front;
+  }
+  if (card.game_changer) {
+    return {
+      category: 'Official Game Changer',
+      reason: 'Flagged on the official Wizards of the Coast Commander Game Changers list.'
+    };
+  }
+  return null;
+}
+
 export function getSingleCardBracketBadges(card: {
   name?: string;
   oracle_text?: string;

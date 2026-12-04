@@ -4,6 +4,15 @@ const BASIC_LANDS = new Set([
   'snow-covered mountain', 'snow-covered forest'
 ]);
 
+const PIP_REGEX_ENTRIES = [
+  ['W', /\{[^}]*W[^}]*\}/g],
+  ['U', /\{[^}]*U[^}]*\}/g],
+  ['B', /\{[^}]*B[^}]*\}/g],
+  ['R', /\{[^}]*R[^}]*\}/g],
+  ['G', /\{[^}]*G[^}]*\}/g],
+  ['C', /\{[^}]*C[^}]*\}/g]
+];
+
 export function getSpecialCopyLimit(name = '', oracleText = '') {
   const lower = String(name || '').toLowerCase();
   if (BASIC_LANDS.has(lower)) return Infinity;
@@ -555,13 +564,14 @@ export function analyzeAndValidateDeck(deck, deckCards, inventoryRows, allDeckUs
         else manaCurve['6+'] += qty;
       }
 
-      // Count mana pips
+      // Count mana pips using precompiled regexes
       const manaCost = dc.mana_cost || '';
-      for (const sym of ['W', 'U', 'B', 'R', 'G', 'C']) {
-        const regex = new RegExp(`\\{[^}]*${sym}[^}]*\\}`, 'g');
-        const matches = manaCost.match(regex);
-        if (matches) {
-          colorPips[sym] += matches.length * qty;
+      if (manaCost) {
+        for (const [sym, regex] of PIP_REGEX_ENTRIES) {
+          const matches = manaCost.match(regex);
+          if (matches) {
+            colorPips[sym] += matches.length * qty;
+          }
         }
       }
 

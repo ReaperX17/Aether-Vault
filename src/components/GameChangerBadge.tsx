@@ -1,5 +1,5 @@
 import React from 'react';
-import { getSingleCardBracketBadges } from '../deckBracketAndSalt';
+import { getGameChangerInfo } from '../deckBracketAndSalt';
 
 interface GameChangerBadgeProps {
   card: {
@@ -51,17 +51,17 @@ export const GameChangerIcon: React.FC<{ className?: string }> = ({ className = 
   </svg>
 );
 
-export const GameChangerBadge: React.FC<GameChangerBadgeProps> = ({
+export const GameChangerBadge: React.FC<GameChangerBadgeProps> = React.memo(({
   card,
   variant = 'compact',
   className = ''
 }) => {
-  const info = getSingleCardBracketBadges(card);
-  if (!info.isGameChanger) return null;
+  const info = getGameChangerInfo(card);
+  if (!info) return null;
 
   const tooltip = `Official WotC Commander Game Changer${
-    info.gameChangerCategory ? ` (${info.gameChangerCategory})` : ''
-  }${info.gameChangerReason ? ` — ${info.gameChangerReason}` : ''} • Brackets 1–2: 0 allowed • Bracket 3: max 3 • Brackets 4–5: unlimited.`;
+    info.category ? ` (${info.category})` : ''
+  }${info.reason ? ` — ${info.reason}` : ''} • Brackets 1–2: 0 allowed • Bracket 3: max 3 • Brackets 4–5: unlimited.`;
 
   if (variant === 'symbol') {
     return (
@@ -85,7 +85,7 @@ export const GameChangerBadge: React.FC<GameChangerBadgeProps> = ({
         <GameChangerIcon className="w-4 h-4 shrink-0" />
         <span>
           Game Changer
-          {info.gameChangerCategory ? ` • ${info.gameChangerCategory}` : ''}
+          {info.category ? ` • ${info.category}` : ''}
         </span>
       </span>
     );
@@ -100,4 +100,4 @@ export const GameChangerBadge: React.FC<GameChangerBadgeProps> = ({
       <span>Game Changer</span>
     </span>
   );
-};
+});

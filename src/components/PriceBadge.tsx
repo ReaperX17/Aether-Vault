@@ -19,7 +19,7 @@ interface DualPriceProps {
   ckUrl?: string | null;
 }
 
-export const DualPriceBadge: React.FC<DualPriceProps> = ({
+export const DualPriceBadge: React.FC<DualPriceProps> = React.memo(({
   card,
   finish = 'nonfoil',
   quantity = 1,
@@ -144,4 +144,4 @@ export const DualPriceBadge: React.FC<DualPriceProps> = ({
       </a>
     </div>
   );
-};
+});

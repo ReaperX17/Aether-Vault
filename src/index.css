@@ -18,3 +18,8 @@
   -ms-overflow-style: none;
   scrollbar-width: none;
 }
+
+.card-cv {
+  content-visibility: auto;
+  contain-intrinsic-size: 260px 440px;
+}

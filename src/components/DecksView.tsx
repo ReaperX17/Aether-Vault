@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useMemo } from 'react';
+import React, { useDeferredValue, useEffect, useState, useMemo } from 'react';
 import {
   Plus,
   Minus,
@@ -137,15 +137,6 @@ export const DecksView: React.FC<DecksViewProps> = ({
   const [markingBoughtLoading, setMarkingBoughtLoading] = useState<boolean>(false);
   const [buylistFeedback, setBuylistFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
-  // Inline Quick-Add to Deck / Buy List states
-  const [quickAddQuery, setQuickAddQuery] = useState<string>('');
-  const [quickAddResults, setQuickAddResults] = useState<MtgCard[]>([]);
-  const [quickAddLoading, setQuickAddLoading] = useState<boolean>(false);
-  const [quickAddQty, setQuickAddQty] = useState<number>(1);
-  const [quickAddFinish, setQuickAddFinish] = useState<'nonfoil' | 'foil'>('nonfoil');
-  const [quickAddBoard, setQuickAddBoard] = useState<'mainboard' | 'commander' | 'sideboard'>('mainboard');
-  const [quickAddPrintingCard, setQuickAddPrintingCard] = useState<MtgCard | null>(null);
-
   // Create Deck Modal state
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [newName, setNewName] = useState('');
@@ -247,108 +238,53 @@ export const DecksView: React.FC<DecksViewProps> = ({
   }, []);
 
   useEffect(() => {
-    if (!showCreateModal || !cmdSearchQuery.trim()) {
+    const trimmed = cmdSearchQuery.trim();
+    if (!showCreateModal || trimmed.length < 2) {
       setCmdSearchResults([]);
       return;
     }
-    const timer = setTimeout(async () => {
+    const localController = new AbortController();
+    const liveController = new AbortController();
+    let cancelled = false;
+
+    const localTimer = setTimeout(async () => {
       try {
-        const res = await fetch(`/api/scryfall/search?q=${encodeURIComponent(cmdSearchQuery)}`);
-        const json = await res.json();
-        setCmdSearchResults((json.data || []).slice(0, 8));
-      } catch {
-        // ignore
-      }
-    }, 250);
-    return () => clearTimeout(timer);
-  }, [cmdSearchQuery, showCreateModal]);
-
-  useEffect(() => {
-    if (!selectedDeckId || !quickAddQuery.trim()) {
-      setQuickAddResults([]);
-      setQuickAddLoading(false);
-      return;
-    }
-    setQuickAddLoading(true);
-    const timer = setTimeout(async () => {
-      try {
-        const res = await fetch(`/api/scryfall/search?q=${encodeURIComponent(quickAddQuery.trim())}`);
-        const json = await res.json();
-        setQuickAddResults((json.data || []).slice(0, 8));
-      } catch {
-        // ignore
-      } finally {
-        setQuickAddLoading(false);
-      }
-    }, 240);
-    return () => clearTimeout(timer);
-  }, [quickAddQuery, selectedDeckId]);
-
-  async function handleQuickAddCardToDeck(card: MtgCard, forceBuy: boolean) {
-    if (!selectedDeckId) return;
-    const savedY = window.scrollY;
-    if (document.activeElement instanceof HTMLElement) {
-      document.activeElement.blur();
-    }
-    if (forceBuy) {
-      setCardForcedOnBuylist(selectedDeckId, card.name, true);
-    }
-    try {
-      const isCommander = (deckDetail?.deck?.format || 'commander').toLowerCase() === 'commander';
-      const existingInDeck = isCommander
-        ? deckDetail?.cards.find(
-            c => c.name.toLowerCase() === card.name.toLowerCase() && c.board === quickAddBoard
-          )
-        : undefined;
-
-      let res: Response;
-      if (existingInDeck && forceBuy && quickAddQty === 1) {
-        res = await fetch(`/api/decks/${selectedDeckId}/cards/${existingInDeck.id}`, {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            newCard: card,
-            scryfall_id: card.scryfall_id,
-            finish: quickAddFinish,
-            force_buy: 1
-          })
+        const res = await fetch(`/api/scryfall/search?q=${encodeURIComponent(trimmed)}&limit=10&local=1`, {
+          signal: localController.signal
         });
-      } else {
-        res = await fetch(`/api/decks/${selectedDeckId}/cards`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            card,
-            quantity: quickAddQty,
-            board: quickAddBoard,
-            finish: quickAddFinish,
-            force_buy: forceBuy
-          })
-        });
-      }
-      if (res.ok) {
-        const json = await res.json().catch(() => ({}));
-        if (json.deckDetail) {
-          setDeckDetail(applyForcedBuylistToDeckDetail(json.deckDetail));
-        } else {
-          await loadDeckDetail(selectedDeckId, false);
+        if (!res.ok || cancelled) return;
+        const json = await res.json();
+        if (!cancelled && Array.isArray(json.data) && json.data.length > 0) {
+          setCmdSearchResults(json.data.slice(0, 8));
         }
-        preserveScrollPosition(savedY);
-        await onRefreshGlobal();
-        preserveScrollPosition(savedY);
-        const gcAdded = getSingleCardBracketBadges(card).isGameChanger;
-        showBuylistToast(
-          'success',
-          (forceBuy
-            ? `🛒 Added ${quickAddQty}x ${card.name} (${card.set_code.toUpperCase()} #${card.collector_number}) to your Deck & Buy List!`
-            : `✓ Added ${quickAddQty}x ${card.name} (${card.set_code.toUpperCase()} #${card.collector_number}) to your Deck!`) +
-            (gcAdded ? ' — ⚡ Game Changer Added!' : '')
-        );
+      } catch {
+        // ignore abort
       }
-    } catch {
-      showBuylistToast('error', 'Failed to add card to deck.');
-    }
-  }
+    }, 35);
+
+    const liveTimer = setTimeout(async () => {
+      try {
+        const res = await fetch(`/api/scryfall/search?q=${encodeURIComponent(trimmed)}&limit=10`, {
+          signal: liveController.signal
+        });
+        if (!res.ok || cancelled) return;
+        const json = await res.json();
+        if (!cancelled) {
+          setCmdSearchResults((json.data || []).slice(0, 8));
+        }
+      } catch {
+        // ignore abort
+      }
+    }, 280);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(localTimer);
+      clearTimeout(liveTimer);
+      localController.abort();
+      liveController.abort();
+    };
+  }, [cmdSearchQuery, showCreateModal]);
 
   async function handleCreateDeck(e: React.FormEvent) {
     e.preventDefault();
@@ -526,8 +462,10 @@ export const DecksView: React.FC<DecksViewProps> = ({
     });
   }, [folders, decks]);
 
+  const deferredDeckSearch = useDeferredValue(deckSearch);
+
   const filteredAndSortedDecks = useMemo(() => {
-    const q = deckSearch.trim().toLowerCase();
+    const q = deferredDeckSearch.trim().toLowerCase();
     const list = decks.filter(d => {
       const dFolder = (d.folder || 'Uncategorized').trim() || 'Uncategorized';
       if (selectedFolder !== 'ALL' && dFolder !== selectedFolder) return false;
@@ -572,7 +510,7 @@ export const DecksView: React.FC<DecksViewProps> = ({
     });
 
     return list;
-  }, [decks, selectedFolder, deckFormatFilter, deckSearch, deckSortBy]);
+  }, [decks, selectedFolder, deckFormatFilter, deferredDeckSearch, deckSortBy]);
 
   async function handleCreateFolder(e: React.FormEvent) {
     e.preventDefault();
@@ -3475,7 +3413,6 @@ export const DecksView: React.FC<DecksViewProps> = ({
     );
   }
 
-  const maxCurveVal = Math.max(1, ...Object.values(stats.manaCurve));
   const allDeckCardsSelected = cards.length > 0 && cards.every(c => selectedCardRowIds.has(c.id));
 
   return (
@@ -4985,20 +4922,6 @@ export const DecksView: React.FC<DecksViewProps> = ({
           onClose={() => setPrintingPickerCard(null)}
           onSelectPrinting={newCard => {
             handleUpdateDeckCard(printingPickerCard.id, { newCard });
-          }}
-        />
-      )}
-
-      {quickAddPrintingCard && (
-        <PrintingPickerModal
-          cardName={quickAddPrintingCard.name}
-          currentScryfallId={quickAddPrintingCard.scryfall_id}
-          onClose={() => setQuickAddPrintingCard(null)}
-          onSelectPrinting={newPrinting => {
-            setQuickAddResults(prev =>
-              prev.map(c => (c.scryfall_id === quickAddPrintingCard.scryfall_id ? newPrinting : c))
-            );
-            setQuickAddPrintingCard(null);
           }}
         />
       )}

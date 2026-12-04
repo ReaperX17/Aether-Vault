@@ -95,6 +95,8 @@ export interface DeckManaOptimizationReport {
   commanderName: string | null;
   commanderMv: number | null;
   commanderOnCurvePct: number | null;
+  pureDrawCount: number;
+  cheatAdvantageCount: number;
   colorMetrics: ColorManaMetric[];
   pillars: DeckRolePillar[];
   diagnostics: ManaDiagnosticItem[];
@@ -247,7 +249,100 @@ function isRampCard(card: DeckCardItem): boolean {
   return false;
 }
 
-function isCardDrawCard(card: DeckCardItem): boolean {
+/**
+ * Detect Cascade, Discover, Hideaway, Top-of-Library casting, and Free-Cast / Cheat-Into-Play engines
+ * that generate virtual card advantage by pulling & playing cards directly off your library or hand for free.
+ */
+export function getCheatAdvantageTag(card: DeckCardItem): string | null {
+  if (isPrimaryLand(card)) return null;
+  const ot = (card.oracle_text || '').toLowerCase();
+  const otNoReminder = ot.replace(/\([^)]*\)/g, ' ').replace(/\s+/g, ' ');
+  const name = (card.name || '').toLowerCase();
+  const keywords = Array.isArray(card.keywords) ? card.keywords.map(k => k.toLowerCase()) : [];
+
+  if (keywords.includes('cascade') || /\bcascade\b/.test(otNoReminder)) {
+    return 'Cascade';
+  }
+  if (keywords.includes('discover') || /\bdiscover\s+(?:\d+|x)\b/.test(otNoReminder)) {
+    return 'Discover';
+  }
+  if (keywords.includes('hideaway') || /\bhideaway\b/.test(otNoReminder)) {
+    return 'Hideaway';
+  }
+
+  // Known iconic cheat / free-cast engines
+  if (
+    name === 'etali, primal storm' ||
+    name === 'etali, primal conqueror' ||
+    name === 'gishath, sun\'s avatar' ||
+    name === 'winota, joiner of forces' ||
+    name === 'jodah, the unifier' ||
+    name === 'sunbird\'s invocation' ||
+    name === 'lurking predators' ||
+    name === 'collected company' ||
+    name === 'last march of the ents' ||
+    name === 'esika, god of the tree' ||
+    name === 'the prismatic bridge' ||
+    name === 'sneak attack' ||
+    name === 'elvish piper' ||
+    name === 'monster manual' ||
+    name === 'quicksilver amulet' ||
+    name === 'kaalia of the vast' ||
+    name === 'atla palani, nest tender' ||
+    name === 'mayael the anima' ||
+    name === 'kodama of the east tree' ||
+    name === 'kona, rescue beastie' ||
+    name === 'omniscience' ||
+    name === 'one with the multiverse' ||
+    name === 'mind\'s dilation' ||
+    name === 'rashmi, eternities crafter' ||
+    name === 'genesis wave' ||
+    name === 'genesis ultimatum' ||
+    name === 'primal surge' ||
+    name === 'selvala\'s stampede' ||
+    name === 'smuggler\'s surprise' ||
+    name === 'ilharg, the raze-boar'
+  ) {
+    return 'Free Cast';
+  }
+
+  // Play / cast directly from the top of your library
+  if (
+    /you may (?:play lands and )?(?:play|cast) .* from the top of your library/.test(otNoReminder) ||
+    /you may play the top card of your library/.test(otNoReminder)
+  ) {
+    return 'Top-Deck Cast';
+  }
+
+  // Cast other spells without paying their mana costs (Etali, Narset, Yennett, Sunbird's, etc.)
+  // Exclude self-free spells like Fierce Guardianship / Deadly Rollick ("cast this spell without paying its mana cost")
+  const isSelfFreeSpell =
+    otNoReminder.includes('cast this spell without paying its mana cost') ||
+    otNoReminder.includes(`cast ${name} without paying its mana cost`);
+  if (
+    !isSelfFreeSpell &&
+    (otNoReminder.includes('without paying its mana cost') ||
+      otNoReminder.includes('without paying their mana costs'))
+  ) {
+    return 'Free Cast';
+  }
+
+  // Cheat permanents directly onto the battlefield from library or hand (excluding pure land-ramp)
+  const cheatsFromTopLibrary =
+    /(?:look at|reveal) the top .* cards? of your library.*put (?!a (?:basic )?land card).* onto the battlefield/.test(otNoReminder) ||
+    /reveal cards from the top of your library until .* put .* onto the battlefield/.test(otNoReminder) ||
+    /exile cards from the top of your library until .* you may (?:cast|play)/.test(otNoReminder);
+  const cheatsFromHand =
+    /put a(?:n)? (?:creature|artifact|enchantment|permanent|planeswalker|dragon|dinosaur|angel|demon|eldrazi).* card from your hand onto the battlefield/.test(otNoReminder);
+
+  if (cheatsFromTopLibrary || cheatsFromHand) {
+    return 'Cheat Into Play';
+  }
+
+  return null;
+}
+
+function isPureCardDrawCard(card: DeckCardItem): boolean {
   if (isPrimaryLand(card)) return false;
   const ot = (card.oracle_text || '').toLowerCase();
   const name = (card.name || '').toLowerCase();
@@ -271,6 +366,7 @@ function isCardDrawCard(card: DeckCardItem): boolean {
     /whenever .*, (?:you may )?draw a card/.test(ot) ||
     /at the beginning of .*, (?:you )?draw/.test(ot) ||
     /exile the top (two|three|four|\d+) cards of your library\. you may play/.test(ot) ||
+    /exile the top card of your library\. (?:until|you may play)/.test(ot) ||
     /look at the top (three|four|five|\d+) cards of your library\. put (?:two|up to two)/.test(ot) ||
     (ot.includes('draw a card') && (ot.includes('investigate') || ot.includes('connive') || ot.includes('cycle') || ot.includes('cantrip')))
   ) {
@@ -478,6 +574,8 @@ export function analyzeDeckManaAndOptimization(
 
   const landCards: DeckCardItem[] = [];
   const rampCards: DeckCardItem[] = [];
+  const pureDrawCards: DeckCardItem[] = [];
+  const cheatAdvantageCards: DeckCardItem[] = [];
   const drawCards: DeckCardItem[] = [];
   const removalCards: DeckCardItem[] = [];
   const wipeCards: DeckCardItem[] = [];
@@ -554,7 +652,11 @@ export function analyzeDeckManaAndOptimization(
         rampCards.push(card);
         if (mv <= 2) cheapRampCount += qty;
       }
-      if (isCardDrawCard(card)) drawCards.push(card);
+      const isPureDraw = isPureCardDrawCard(card);
+      const isCheatAdv = Boolean(getCheatAdvantageTag(card));
+      if (isPureDraw) pureDrawCards.push(card);
+      if (isCheatAdv) cheatAdvantageCards.push(card);
+      if (isPureDraw || isCheatAdv) drawCards.push(card);
       if (isBoardWipeCard(card)) wipeCards.push(card);
       else if (isRemovalCard(card)) removalCards.push(card);
       if (isProtectionOrRecursionCard(card)) protectionCards.push(card);
@@ -655,9 +757,13 @@ export function analyzeDeckManaAndOptimization(
     }
   }
 
-  // Frank Karsten recommended land formula
+  // Frank Karsten recommended land formula (only <=2 MV direct cantrips & ramp reduce land needs)
   const effectiveLandCount = round1(landCount + mdfcLandCount * 0.7);
-  const cheapCantripOrRampCount = cheapRampCount + drawCards.filter(c => Number(c.cmc || 0) <= 2).reduce((s, c) => s + Math.max(1, Number(c.quantity || 1)), 0);
+  const cheapCantripOrRampCount =
+    cheapRampCount +
+    pureDrawCards
+      .filter(c => Number(c.cmc || 0) <= 2)
+      .reduce((s, c) => s + Math.max(1, Number(c.quantity || 1)), 0);
 
   let recommendedLandsIdeal: number;
   let recommendedLandsMin: number;
@@ -806,10 +912,22 @@ export function analyzeDeckManaAndOptimization(
   // Deck Optimization Role Pillars
   const countQty = (arr: DeckCardItem[]) => arr.reduce((s, c) => s + Math.max(1, Number(c.quantity || 1)), 0);
   const rampQty = countQty(rampCards);
+  const pureDrawQty = countQty(pureDrawCards);
+  const cheatAdvantageQty = countQty(cheatAdvantageCards);
   const drawQty = countQty(drawCards);
   const removalQty = countQty(removalCards);
   const wipeQty = countQty(wipeCards);
   const protectionQty = countQty(protectionCards);
+
+  const drawDescriptionCommander =
+    cheatAdvantageQty > 0
+      ? `Includes ${pureDrawQty} direct draw + ${cheatAdvantageQty} Cascade / Discover / cheat-into-play card${cheatAdvantageQty === 1 ? '' : 's'} generating virtual card advantage.`
+      : 'Card draw, impulse draw, Cascade, Discover, and free-cast engines that keep your gas flowing.';
+
+  const drawDescription60 =
+    cheatAdvantageQty > 0
+      ? `Includes ${pureDrawQty} direct draw/cantrips + ${cheatAdvantageQty} Cascade / Discover / cheat-into-play card${cheatAdvantageQty === 1 ? '' : 's'}.`
+      : 'Card draw, cantrips, Cascade, Discover, and free-cast value engines.';
 
   const pillars: DeckRolePillar[] = isCommander
     ? [
@@ -842,13 +960,13 @@ export function analyzeDeckManaAndOptimization(
         },
         {
           key: 'draw',
-          label: 'Card Draw & Advantage',
+          label: cheatAdvantageQty > 0 ? 'Card Draw & Cheat Value' : 'Card Draw & Advantage',
           icon: '📚',
           count: drawQty,
           targetMin: 9,
           targetMax: 15,
           status: drawQty < 9 ? 'low' : drawQty > 18 ? 'high' : 'optimal',
-          description: 'Keeps your hand refilled so you never run out of gas or miss land drops.',
+          description: drawDescriptionCommander,
           cards: drawCards
         },
         {
@@ -904,13 +1022,13 @@ export function analyzeDeckManaAndOptimization(
         },
         {
           key: 'draw',
-          label: 'Card Advantage / Cantrips',
+          label: cheatAdvantageQty > 0 ? 'Card Advantage & Cheat Value' : 'Card Advantage / Cantrips',
           icon: '📚',
           count: drawQty,
           targetMin: 4,
           targetMax: 12,
           status: drawQty < 4 ? 'low' : drawQty > 16 ? 'high' : 'optimal',
-          description: 'Card draw, filtering, and cantrips that smooth draws and prevent flooding.',
+          description: drawDescription60,
           cards: drawCards
         },
         {
@@ -998,25 +1116,36 @@ export function analyzeDeckManaAndOptimization(
       });
     }
 
-    // 2. Top-heavy curve downfall
-    const highThresholdPct = isCommander ? 26 : 16;
+    // 2. Top-heavy curve downfall (softened when deck runs strong Cascade/Discover/Cheat-Into-Play engines)
+    const cheatCurveOffset = cheatAdvantageQty >= 5 ? 6 : cheatAdvantageQty >= 3 ? 3 : 0;
+    const highThresholdPct = (isCommander ? 26 : 16) + cheatCurveOffset;
     if (highCurvePct > highThresholdPct + 10) {
-      score -= 18;
+      score -= cheatAdvantageQty >= 5 ? 12 : 18;
       diagnostics.push({
         id: 'very_top_heavy',
         severity: 'critical',
         title: `Top-Heavy Mana Curve (${highCurveCount} Spells at 5+ MV — ${highCurvePct}%)`,
-        detail: `With an average non-land mana value of ${avgMvNoLands}, opening hands will clog up with uncastable 5–7+ MV spells while faster decks run away with the board.`,
+        detail: `With an average non-land mana value of ${avgMvNoLands}${cheatAdvantageQty > 0 ? ` (even factoring in ${cheatAdvantageQty} Cascade/Discover/cheat-into-play card${cheatAdvantageQty === 1 ? '' : 's'})` : ''}, opening hands can still clog up with uncastable 5–7+ MV spells early.`,
         recommendation: `Trim ${Math.max(3, Math.round((highCurvePct - highThresholdPct) * nonLandSpellCount / 100))} expensive 5+ MV cards and replace them with 1–3 MV ramp, draw, or interaction.`
       });
     } else if (highCurvePct > highThresholdPct) {
-      score -= 9;
+      score -= cheatAdvantageQty >= 5 ? 5 : 9;
       diagnostics.push({
         id: 'top_heavy',
         severity: 'warning',
         title: `Curve Leans Top-Heavy (${highCurveCount} Spells at 5+ MV — ${highCurvePct}%)`,
-        detail: `A large late-game package (Avg MV ${avgMvNoLands}) can cause clunky hands if your ramp gets disrupted.`,
+        detail: `A large late-game package (Avg MV ${avgMvNoLands}) can cause clunky hands if your ramp${cheatAdvantageQty > 0 ? ' or free-cast engines get' : ' gets'} disrupted.`,
         recommendation: `Make sure every 6+ MV card truly wins the game or swings the board; replace weaker top-end cards with 2 MV plays.`
+      });
+    }
+
+    if (cheatAdvantageQty >= 3) {
+      diagnostics.push({
+        id: 'cheat_cascade_engine',
+        severity: 'strength',
+        title: `Cascade / Discover / Cheat-Into-Play Advantage (${cheatAdvantageQty} Card${cheatAdvantageQty === 1 ? '' : 's'})`,
+        detail: `Your deck includes ${cheatAdvantageQty} card${cheatAdvantageQty === 1 ? '' : 's'} that cascade, discover, or cheat spells/permanents onto the battlefield for free—counted toward Card Draw & Advantage (${drawQty} total) and helping offset higher mana values.`,
+        recommendation: 'Pair these free-cast triggers with reliable early ramp and top-deck manipulation so every trigger hits high-impact value.'
       });
     }
 
@@ -1209,6 +1338,8 @@ export function analyzeDeckManaAndOptimization(
     commanderName,
     commanderMv,
     commanderOnCurvePct,
+    pureDrawCount: pureDrawQty,
+    cheatAdvantageCount: cheatAdvantageQty,
     colorMetrics,
     pillars,
     diagnostics,

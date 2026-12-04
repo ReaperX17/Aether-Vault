@@ -16,7 +16,12 @@ import {
   X
 } from 'lucide-react';
 import { DeckAnalysis, DeckCardItem, ValidationIssue } from '../types';
-import { DeckManaOptimizationReport, ManaCurveBucketDetail, DeckRolePillar } from '../deckManaAnalysis';
+import {
+  DeckManaOptimizationReport,
+  ManaCurveBucketDetail,
+  DeckRolePillar,
+  getCheatAdvantageTag
+} from '../deckManaAnalysis';
 import { ManaCost, ManaSymbol } from './ManaCost';
 import { GameChangerBadge } from './GameChangerBadge';
 
@@ -1167,21 +1172,29 @@ export const DeckManaOptimizerPanel: React.FC<DeckManaOptimizerPanelProps> = ({
                 <div className="text-xs text-slate-400">No cards detected for this pillar yet.</div>
               ) : (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-48 overflow-y-auto pr-1">
-                  {selectedPillar.cards.map(c => (
-                    <button
-                      key={`${selectedPillar.key}-${c.id}`}
-                      type="button"
-                      onClick={() => onSelectCardZoom && onSelectCardZoom(c)}
-                      className="px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-left flex items-center justify-between gap-2 text-xs cursor-pointer"
-                    >
-                      <span className="truncate font-semibold text-slate-200 flex items-center gap-1.5 min-w-0">
-                        <span className="font-mono text-amber-300">{c.quantity}x</span>
-                        <span className="truncate">{c.name}</span>
-                        <GameChangerBadge card={c} variant="symbol" />
-                      </span>
-                      <ManaCost cost={c.mana_cost} size="sm" />
-                    </button>
-                  ))}
+                  {selectedPillar.cards.map(c => {
+                    const cheatTag = selectedPillar.key === 'draw' ? getCheatAdvantageTag(c) : null;
+                    return (
+                      <button
+                        key={`${selectedPillar.key}-${c.id}`}
+                        type="button"
+                        onClick={() => onSelectCardZoom && onSelectCardZoom(c)}
+                        className="px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-left flex items-center justify-between gap-2 text-xs cursor-pointer"
+                      >
+                        <span className="truncate font-semibold text-slate-200 flex items-center gap-1.5 min-w-0">
+                          <span className="font-mono text-amber-300">{c.quantity}x</span>
+                          <span className="truncate">{c.name}</span>
+                          {cheatTag && (
+                            <span className="px-1.5 py-0.2 rounded bg-purple-500/20 border border-purple-400/50 text-purple-200 text-[9px] font-extrabold shrink-0">
+                              ✨ {cheatTag}
+                            </span>
+                          )}
+                          <GameChangerBadge card={c} variant="symbol" />
+                        </span>
+                        <ManaCost cost={c.mana_cost} size="sm" />
+                      </button>
+                    );
+                  })}
                 </div>
               )}
             </div>

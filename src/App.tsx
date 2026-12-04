@@ -97,6 +97,8 @@ export const App: React.FC = () => {
 
   const isPopStateUpdateRef = useRef(false);
   const historyInitializedRef = useRef(false);
+  const invMutationSeqRef = useRef(0);
+  const pendingInvQtyTimersRef = useRef<Map<number, ReturnType<typeof setTimeout>>>(new Map());
 
   useEffect(() => {
     localStorage.setItem('aethervault_active_user_id', String(activeUserId));
@@ -432,6 +434,7 @@ export const App: React.FC = () => {
       }
       setAuthChecking(false);
 
+      const fetchSeq = invMutationSeqRef.current;
       const [dashRes, invRes, decksRes] = await Promise.all([
         fetch('/api/dashboard'),
         fetch('/api/inventory'),
@@ -445,7 +448,9 @@ export const App: React.FC = () => {
       if (dashRes.ok) setDashboardData(await dashRes.json());
       if (invRes.ok) {
         const invJson = await invRes.json();
-        setInventoryItems(invJson.items || []);
+        if (fetchSeq === invMutationSeqRef.current && pendingInvQtyTimersRef.current.size === 0) {
+          setInventoryItems(invJson.items || []);
+        }
       }
       if (decksRes.ok) {
         const decksJson = await decksRes.json();
@@ -584,28 +589,87 @@ export const App: React.FC = () => {
     if (patch.quantity !== undefined && patch.quantity <= 0 && document.activeElement instanceof HTMLElement) {
       document.activeElement.blur();
     }
+    const reqSeq = ++invMutationSeqRef.current;
+
+    // Optimistically update UI immediately (including derived totals so rapid +/- clicks feel instant)
     setInventoryItems(prev => {
       if (patch.quantity !== undefined && patch.quantity <= 0) {
         return prev.filter(i => i.id !== id);
       }
-      return prev.map(i => (i.id === id ? { ...i, ...patch } : i));
+      return prev.map(i => {
+        if (i.id !== id) return i;
+        const nextQty = patch.quantity !== undefined ? Number(patch.quantity) : i.quantity;
+        const delta = nextQty - i.quantity;
+        return {
+          ...i,
+          ...patch,
+          available_qty:
+            patch.quantity !== undefined
+              ? Math.max(0, Number(i.available_qty ?? i.quantity) + delta)
+              : i.available_qty,
+          total_tcg:
+            patch.quantity !== undefined
+              ? Math.round(Number(i.unit_tcg || 0) * nextQty * 100) / 100
+              : i.total_tcg,
+          total_ck_retail:
+            patch.quantity !== undefined
+              ? Math.round(Number(i.unit_ck_retail || 0) * nextQty * 100) / 100
+              : i.total_ck_retail,
+          total_ck_buylist:
+            patch.quantity !== undefined
+              ? Math.round(Number(i.unit_ck_buylist || 0) * nextQty * 100) / 100
+              : i.total_ck_buylist
+        };
+      });
     });
     restoreScrollPosition(savedY);
 
-    const res = await fetch(`/api/inventory/${id}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(patch)
-    });
-    if (res.ok) {
-      const json = await res.json();
-      setInventoryItems(json.items || []);
-      restoreScrollPosition(savedY);
-      refreshDashboardAndDecks();
+    const commitPatch = async () => {
+      const res = await fetch(`/api/inventory/${id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(patch)
+      });
+      if (res.ok) {
+        const json = await res.json();
+        // Ignore stale server responses if newer +/- clicks happened while this request was in flight!
+        if (reqSeq !== invMutationSeqRef.current || pendingInvQtyTimersRef.current.size > 0) {
+          return;
+        }
+        setInventoryItems(json.items || []);
+        restoreScrollPosition(savedY);
+        refreshDashboardAndDecks();
+      }
+    };
+
+    const existingTimer = pendingInvQtyTimersRef.current.get(id);
+    if (existingTimer) {
+      clearTimeout(existingTimer);
+      pendingInvQtyTimersRef.current.delete(id);
     }
+
+    const isPureQtyChange =
+      Object.keys(patch).length === 1 && patch.quantity !== undefined && patch.quantity > 0;
+
+    if (isPureQtyChange) {
+      const timer = setTimeout(() => {
+        pendingInvQtyTimersRef.current.delete(id);
+        void commitPatch();
+      }, 220);
+      pendingInvQtyTimersRef.current.set(id, timer);
+      return;
+    }
+
+    await commitPatch();
   }
 
   async function handleDeleteInventoryItem(id: number) {
+    const existingTimer = pendingInvQtyTimersRef.current.get(id);
+    if (existingTimer) {
+      clearTimeout(existingTimer);
+      pendingInvQtyTimersRef.current.delete(id);
+    }
+    const reqSeq = ++invMutationSeqRef.current;
     const savedY = window.scrollY;
     if (document.activeElement instanceof HTMLElement) {
       document.activeElement.blur();
@@ -616,6 +680,9 @@ export const App: React.FC = () => {
     const res = await fetch(`/api/inventory/${id}`, { method: 'DELETE' });
     if (res.ok) {
       const json = await res.json();
+      if (reqSeq !== invMutationSeqRef.current || pendingInvQtyTimersRef.current.size > 0) {
+        return;
+      }
       setInventoryItems(json.items || []);
       restoreScrollPosition(savedY);
       refreshDashboardAndDecks();

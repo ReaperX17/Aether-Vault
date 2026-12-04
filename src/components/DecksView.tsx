@@ -1,4 +1,4 @@
-import React, { useDeferredValue, useEffect, useState, useMemo } from 'react';
+import React, { useDeferredValue, useEffect, useState, useMemo, useRef } from 'react';
 import {
   Plus,
   Minus,
@@ -97,6 +97,13 @@ export const DecksView: React.FC<DecksViewProps> = ({
   const [flippedDeckCardIds, setFlippedDeckCardIds] = useState<Set<number>>(new Set());
   const [showAlarmDialog, setShowAlarmDialog] = useState<boolean>(false);
 
+  // Race-free mutation guards so rapid +/- clicks (e.g. basic lands) never skip backwards
+  const deckMutationSeqRef = useRef<number>(0);
+  const inFlightDeckMutationsRef = useRef<number>(0);
+  const pendingDeckQtyTimersRef = useRef<
+    Map<number, { timer: ReturnType<typeof setTimeout>; flush: () => void }>
+  >(new Map());
+
   function toggleFlipDeckCard(id: number, e?: React.MouseEvent) {
     if (e) e.stopPropagation();
     setFlippedDeckCardIds(prev => {
@@ -176,6 +183,13 @@ export const DecksView: React.FC<DecksViewProps> = ({
   );
 
   useEffect(() => {
+    // Flush any pending debounced quantity writes before switching decks
+    for (const entry of pendingDeckQtyTimersRef.current.values()) {
+      clearTimeout(entry.timer);
+      entry.flush();
+    }
+    pendingDeckQtyTimersRef.current.clear();
+
     setSelectedCardRowIds(new Set());
     setConfirmInsideAction(null);
     setShowAlarmDialog(false);
@@ -189,6 +203,7 @@ export const DecksView: React.FC<DecksViewProps> = ({
   // Automatically refresh open deck detail when cards are added externally via global Add Cards modal, Import modal, or remote SSE event
   useEffect(() => {
     if (!selectedDeckId) return;
+    if (pendingDeckQtyTimersRef.current.size > 0 || inFlightDeckMutationsRef.current > 0) return;
     if (deckDetail && deckDetail.deck?.id === selectedDeckId && activeDeckSummaryTotalCards !== null) {
       const currentLoadedTotal =
         (deckDetail.analysis?.counts?.commander || 0) +
@@ -202,7 +217,9 @@ export const DecksView: React.FC<DecksViewProps> = ({
 
   useEffect(() => {
     if (selectedDeckId && liveVersion > 0) {
-      loadDeckDetail(selectedDeckId, false);
+      if (pendingDeckQtyTimersRef.current.size === 0 && inFlightDeckMutationsRef.current === 0) {
+        loadDeckDetail(selectedDeckId, false);
+      }
     }
   }, [liveVersion]);
 
@@ -213,11 +230,16 @@ export const DecksView: React.FC<DecksViewProps> = ({
   }
 
   async function loadDeckDetail(id: number, showSpinner = false) {
+    const loadSeq = deckMutationSeqRef.current;
     if (showSpinner) setLoadingDeck(true);
     try {
       const res = await fetch(`/api/decks/${id}`);
       if (res.ok) {
         const json = await res.json();
+        // Ignore stale fetches if the user clicked +/- while this fetch was in flight
+        if (loadSeq !== deckMutationSeqRef.current || pendingDeckQtyTimersRef.current.size > 0) {
+          return;
+        }
         setDeckDetail(applyForcedBuylistToDeckDetail(json));
       } else if (res.status === 404) {
         onSelectDeck(null);
@@ -728,13 +750,14 @@ export const DecksView: React.FC<DecksViewProps> = ({
 
   async function handleUpdateDeckCard(cardRowId: number, patch: Record<string, any>) {
     if (!selectedDeckId) return;
+    const deckIdForReq = selectedDeckId;
     const savedY = window.scrollY;
     if (patch.quantity !== undefined && patch.quantity <= 0 && document.activeElement instanceof HTMLElement) {
       document.activeElement.blur();
     }
     const targetCard = deckDetail?.cards.find(c => c.id === cardRowId);
     if (targetCard && patch.force_buy !== undefined) {
-      setCardForcedOnBuylist(selectedDeckId, targetCard.name, Boolean(patch.force_buy));
+      setCardForcedOnBuylist(deckIdForReq, targetCard.name, Boolean(patch.force_buy));
     }
 
     // If moving a card to the Commander slot, remove any other duplicate row of the same card name in Mainboard/Creatures
@@ -752,6 +775,9 @@ export const DecksView: React.FC<DecksViewProps> = ({
       patch = { ...patch, quantity: 1 };
     }
 
+    const reqSeq = ++deckMutationSeqRef.current;
+
+    // Optimistically update UI immediately so rapid +/- clicks never stutter or lag
     setDeckDetail(prev => {
       if (!prev) return prev;
       if (patch.quantity !== undefined && patch.quantity <= 0) {
@@ -776,37 +802,86 @@ export const DecksView: React.FC<DecksViewProps> = ({
     });
     preserveScrollPosition(savedY);
 
-    for (const dupId of duplicateRowIdsToRemove) {
-      await fetch(`/api/decks/${selectedDeckId}/cards/${dupId}`, { method: 'DELETE' });
+    const commitToServer = async () => {
+      inFlightDeckMutationsRef.current++;
+      try {
+        for (const dupId of duplicateRowIdsToRemove) {
+          await fetch(`/api/decks/${deckIdForReq}/cards/${dupId}`, { method: 'DELETE' });
+        }
+
+        const res = await fetch(`/api/decks/${deckIdForReq}/cards/${cardRowId}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(patch)
+        });
+        // If a newer click happened while this request was in flight, DO NOT overwrite newer state!
+        if (reqSeq !== deckMutationSeqRef.current || pendingDeckQtyTimersRef.current.size > 0) {
+          return;
+        }
+        if (res.ok) {
+          const json = await res.json().catch(() => ({}));
+          if (reqSeq !== deckMutationSeqRef.current || pendingDeckQtyTimersRef.current.size > 0) {
+            return;
+          }
+          if (json.deckDetail) {
+            setDeckDetail(applyForcedBuylistToDeckDetail(json.deckDetail));
+          } else {
+            await loadDeckDetail(deckIdForReq, false);
+          }
+          if (patch.force_buy === 1 && targetCard) {
+            showBuylistToast('success', `🛒 Added ${targetCard.name} to this deck's Buy List!`);
+          } else if (patch.force_buy === 0 && targetCard) {
+            showBuylistToast('success', `✓ Switched ${targetCard.name} to use your existing Vault copy!`);
+          }
+        } else {
+          await loadDeckDetail(deckIdForReq, false);
+        }
+        preserveScrollPosition(savedY);
+        if (reqSeq === deckMutationSeqRef.current && pendingDeckQtyTimersRef.current.size === 0) {
+          await onRefreshGlobal();
+          preserveScrollPosition(savedY);
+        }
+      } finally {
+        inFlightDeckMutationsRef.current = Math.max(0, inFlightDeckMutationsRef.current - 1);
+      }
+    };
+
+    const isPureQtyChange =
+      duplicateRowIdsToRemove.length === 0 &&
+      Object.keys(patch).length === 1 &&
+      patch.quantity !== undefined &&
+      patch.quantity > 0;
+
+    // Coalesce rapid +/- quantity clicks on the same card into ONE final PATCH (eliminating out-of-order skips!)
+    const existingPending = pendingDeckQtyTimersRef.current.get(cardRowId);
+    if (existingPending) {
+      clearTimeout(existingPending.timer);
+      pendingDeckQtyTimersRef.current.delete(cardRowId);
     }
 
-    const res = await fetch(`/api/decks/${selectedDeckId}/cards/${cardRowId}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(patch)
-    });
-    if (res.ok) {
-      const json = await res.json().catch(() => ({}));
-      if (json.deckDetail) {
-        setDeckDetail(applyForcedBuylistToDeckDetail(json.deckDetail));
-      } else {
-        await loadDeckDetail(selectedDeckId, false);
-      }
-      if (patch.force_buy === 1 && targetCard) {
-        showBuylistToast('success', `🛒 Added ${targetCard.name} to this deck's Buy List!`);
-      } else if (patch.force_buy === 0 && targetCard) {
-        showBuylistToast('success', `✓ Switched ${targetCard.name} to use your existing Vault copy!`);
-      }
-    } else {
-      await loadDeckDetail(selectedDeckId, false);
+    if (isPureQtyChange) {
+      const timer = setTimeout(() => {
+        pendingDeckQtyTimersRef.current.delete(cardRowId);
+        void commitToServer();
+      }, 220);
+      pendingDeckQtyTimersRef.current.set(cardRowId, {
+        timer,
+        flush: () => void commitToServer()
+      });
+      return;
     }
-    preserveScrollPosition(savedY);
-    await onRefreshGlobal();
-    preserveScrollPosition(savedY);
+
+    await commitToServer();
   }
 
   async function handleRemoveDeckCard(cardRowId: number) {
     if (!selectedDeckId) return;
+    const existingPending = pendingDeckQtyTimersRef.current.get(cardRowId);
+    if (existingPending) {
+      clearTimeout(existingPending.timer);
+      pendingDeckQtyTimersRef.current.delete(cardRowId);
+    }
+    deckMutationSeqRef.current++;
     const savedY = window.scrollY;
     if (document.activeElement instanceof HTMLElement) {
       document.activeElement.blur();

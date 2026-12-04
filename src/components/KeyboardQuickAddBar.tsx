@@ -664,7 +664,7 @@ export const KeyboardQuickAddBar: React.FC<KeyboardQuickAddBarProps> = React.mem
       {/* Main Sequential Bar: Card Name -> Set -> Finish -> Qty & Add */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-2.5 items-end">
         {/* STEP 1: CARD NAME AUTOCOMPLETE DROPDOWN (4 cols) */}
-        <div className="lg:col-span-4 relative">
+        <div className="lg:col-span-4 relative min-w-0">
           <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1">
             Card Name
           </label>
@@ -720,7 +720,7 @@ export const KeyboardQuickAddBar: React.FC<KeyboardQuickAddBarProps> = React.mem
                         : 'hover:bg-slate-900 text-slate-200'
                     }`}
                   >
-                    <div className="flex items-center gap-2 min-w-0">
+                    <div className="flex items-center gap-1.5 flex-1 min-w-0 overflow-hidden">
                       {card.image_small && (
                         <img
                           src={card.image_small}
@@ -728,9 +728,11 @@ export const KeyboardQuickAddBar: React.FC<KeyboardQuickAddBarProps> = React.mem
                           className="w-6 h-8 rounded object-cover shrink-0"
                         />
                       )}
-                      <span className="truncate">{card.name}</span>
+                      <span className="truncate min-w-0">{card.name}</span>
                       <GameChangerBadge card={card} variant="symbol" />
-                      <ManaCost cost={card.mana_cost} size="sm" />
+                      <span className="shrink-0">
+                        <ManaCost cost={card.mana_cost} size="sm" />
+                      </span>
                     </div>
                     <div className="flex items-center gap-1.5 shrink-0">
                       {rowCmdRole && (
@@ -742,7 +744,7 @@ export const KeyboardQuickAddBar: React.FC<KeyboardQuickAddBarProps> = React.mem
                             setActiveStep('idle');
                             commitCard(card, undefined, 'commander');
                           }}
-                          className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold border transition cursor-pointer ${
+                          className={`px-1.5 py-0.5 rounded-md text-[10px] font-extrabold border transition cursor-pointer whitespace-nowrap ${
                             isHighlighted
                               ? 'bg-slate-950 text-amber-300 border-slate-800 hover:bg-slate-900'
                               : 'bg-amber-500/20 text-amber-300 border-amber-500/40 hover:bg-amber-500/35'
@@ -753,7 +755,7 @@ export const KeyboardQuickAddBar: React.FC<KeyboardQuickAddBarProps> = React.mem
                               : `Set ${card.name} directly as Commander of ${deckName || 'Deck'}`
                           }
                         >
-                          👑 {rowCmdRole === 'background' ? '+ Background' : '+ Commander'}
+                          👑 {rowCmdRole === 'background' ? '+BG' : '+Cmdr'}
                         </button>
                       )}
                       <span
@@ -771,8 +773,8 @@ export const KeyboardQuickAddBar: React.FC<KeyboardQuickAddBarProps> = React.mem
           )}
         </div>
 
-        {/* STEP 2: SET / PRINTING DROPDOWN MENU (4 cols) */}
-        <div className="lg:col-span-4 relative">
+        {/* STEP 2: SET / PRINTING DROPDOWN MENU (3 cols) */}
+        <div className="lg:col-span-3 relative min-w-0">
           <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1">
             Set / Printing
           </label>
@@ -950,7 +952,7 @@ export const KeyboardQuickAddBar: React.FC<KeyboardQuickAddBarProps> = React.mem
         </div>
 
         {/* STEP 3: STATIC FOIL / NON-FOIL DROPDOWN (2 cols) */}
-        <div className="lg:col-span-2">
+        <div className="lg:col-span-2 min-w-0">
           <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1">
             Finish
           </label>
@@ -984,9 +986,9 @@ export const KeyboardQuickAddBar: React.FC<KeyboardQuickAddBarProps> = React.mem
           </select>
         </div>
 
-        {/* STEP 4: QUANTITY & ADD BUTTON (2 cols) */}
-        <div className="lg:col-span-2 flex items-end gap-1.5">
-          <div className="w-16 shrink-0">
+        {/* STEP 4: QUANTITY & ADD BUTTON (3 cols so +Deck & Cmdr never overflow) */}
+        <div className="lg:col-span-3 min-w-0 flex items-end gap-1.5">
+          <div className="w-14 shrink-0">
             <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1">
               Qty
             </label>
@@ -1003,7 +1005,7 @@ export const KeyboardQuickAddBar: React.FC<KeyboardQuickAddBarProps> = React.mem
                   commitCard();
                 }
               }}
-              className="w-full px-2 py-2.5 rounded-xl bg-slate-950 border border-slate-700 focus:border-amber-400 text-xs font-mono font-bold text-amber-300 text-center focus:outline-none"
+              className="w-full px-1.5 py-2.5 rounded-xl bg-slate-950 border border-slate-700 focus:border-amber-400 text-xs font-mono font-bold text-amber-300 text-center focus:outline-none"
             />
           </div>
 
@@ -1011,7 +1013,7 @@ export const KeyboardQuickAddBar: React.FC<KeyboardQuickAddBarProps> = React.mem
             type="button"
             disabled={!selectedPrintingCard && !selectedBaseCard}
             onClick={() => commitCard()}
-            className={`flex-1 py-2.5 px-3 rounded-xl font-bold text-xs flex items-center justify-center gap-1 transition cursor-pointer disabled:opacity-40 ${
+            className={`flex-1 min-w-0 py-2.5 px-2.5 rounded-xl font-bold text-xs flex items-center justify-center gap-1 whitespace-nowrap transition cursor-pointer disabled:opacity-40 ${
               mode === 'deck' && selectedForceBuy
                 ? 'bg-rose-500 hover:bg-rose-400 text-white'
                 : 'bg-amber-500 hover:bg-amber-400 text-slate-950'
@@ -1025,12 +1027,12 @@ export const KeyboardQuickAddBar: React.FC<KeyboardQuickAddBarProps> = React.mem
             ) : selectedForceBuy ? (
               <>
                 <ShoppingBag className="w-3.5 h-3.5 shrink-0" />
-                <span>+ Buy List</span>
+                <span>Buy List</span>
               </>
             ) : (
               <>
                 <Plus className="w-3.5 h-3.5 shrink-0" />
-                <span>+ Deck</span>
+                <span>Deck</span>
               </>
             )}
           </button>
@@ -1042,7 +1044,7 @@ export const KeyboardQuickAddBar: React.FC<KeyboardQuickAddBarProps> = React.mem
               <button
                 type="button"
                 onClick={() => commitCard(undefined, undefined, 'commander')}
-                className="py-2.5 px-2.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/35 border border-amber-400/60 text-amber-300 font-extrabold text-xs flex items-center justify-center gap-1 transition cursor-pointer shrink-0"
+                className="py-2.5 px-2.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/35 border border-amber-400/60 text-amber-300 font-extrabold text-xs flex items-center justify-center gap-1 whitespace-nowrap transition cursor-pointer shrink-0"
                 title={`Add ${previewCard.name} directly as Commander / Background`}
               >
                 <span>👑</span>

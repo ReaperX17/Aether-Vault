@@ -14,6 +14,7 @@ import { ManaCost } from './ManaCost';
 import { formatUsd } from './PriceBadge';
 import { getCommanderOrBackgroundRole } from './CardZoomModal';
 import { GameChangerBadge } from './GameChangerBadge';
+import { RarityBadge } from './RarityBadge';
 import { getSingleCardBracketBadges } from '../deckBracketAndSalt';
 
 interface KeyboardQuickAddBarProps {
@@ -661,10 +662,10 @@ export const KeyboardQuickAddBar: React.FC<KeyboardQuickAddBarProps> = React.mem
         </div>
       </div>
 
-      {/* Main Sequential Bar: Card Name -> Set -> Finish -> Qty & Add */}
+      {/* Main Sequential Bar: Card Name -> Set -> Rarity -> Finish -> Qty & Add */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-2.5 items-end">
-        {/* STEP 1: CARD NAME AUTOCOMPLETE DROPDOWN (4 cols) */}
-        <div className="lg:col-span-4 relative">
+        {/* STEP 1: CARD NAME AUTOCOMPLETE DROPDOWN (3 cols) */}
+        <div className="lg:col-span-3 relative">
           <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1">
             Card Name
           </label>
@@ -729,6 +730,7 @@ export const KeyboardQuickAddBar: React.FC<KeyboardQuickAddBarProps> = React.mem
                         />
                       )}
                       <span className="truncate">{card.name}</span>
+                      <RarityBadge rarity={card.rarity} size="xs" inverted={isHighlighted} />
                       <GameChangerBadge card={card} variant="symbol" />
                       <ManaCost cost={card.mana_cost} size="sm" />
                     </div>
@@ -771,8 +773,8 @@ export const KeyboardQuickAddBar: React.FC<KeyboardQuickAddBarProps> = React.mem
           )}
         </div>
 
-        {/* STEP 2: SET / PRINTING DROPDOWN MENU (4 cols) */}
-        <div className="lg:col-span-4 relative">
+        {/* STEP 2: SET / PRINTING DROPDOWN MENU (3 cols) */}
+        <div className="lg:col-span-3 relative">
           <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1">
             Set / Printing
           </label>
@@ -883,6 +885,7 @@ export const KeyboardQuickAddBar: React.FC<KeyboardQuickAddBarProps> = React.mem
                           {p.set_code} #{p.collector_number}
                         </span>
                         <span className="truncate">{p.set_name || p.set_code.toUpperCase()}</span>
+                        <RarityBadge rarity={p.rarity} size="xs" inverted={isHighlighted} />
                       </div>
 
                       <div className="flex items-center gap-2 shrink-0 font-mono text-[11px]">
@@ -943,8 +946,25 @@ export const KeyboardQuickAddBar: React.FC<KeyboardQuickAddBarProps> = React.mem
                   <div className="text-[10px] font-mono text-amber-300 font-bold uppercase mt-1.5 text-center">
                     {previewCard.set_code} #{previewCard.collector_number}
                   </div>
+                  <div className="mt-1">
+                    <RarityBadge rarity={previewCard.rarity} size="xs" />
+                  </div>
                 </div>
               )}
+            </div>
+          )}
+        </div>
+
+        {/* CARD RARITY DISPLAY SECTION (2 cols) */}
+        <div className="lg:col-span-2">
+          <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1">
+            Rarity
+          </label>
+          {previewCard?.rarity ? (
+            <RarityBadge rarity={previewCard.rarity} size="field" />
+          ) : (
+            <div className="w-full px-3 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-500 font-medium">
+              Common / Rare...
             </div>
           )}
         </div>

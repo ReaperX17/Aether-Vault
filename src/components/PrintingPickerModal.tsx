@@ -2,6 +2,7 @@ import React, { useDeferredValue, useEffect, useMemo, useState } from 'react';
 import { X, Sparkles, Check, Loader2, Search } from 'lucide-react';
 import { MtgCard } from '../types';
 import { formatUsd } from './PriceBadge';
+import { RarityBadge } from './RarityBadge';
 
 interface PrintingPickerModalProps {
   cardName: string;
@@ -221,7 +222,9 @@ export const PrintingPickerModal: React.FC<PrintingPickerModalProps> = ({
                           <div className="text-xs font-medium text-slate-200 truncate mt-1" title={p.set_name}>
                             {p.set_name}
                           </div>
-                          <div className="text-[11px] text-slate-400 capitalize">{p.rarity}</div>
+                          <div className="mt-1">
+                            <RarityBadge rarity={p.rarity} size="xs" />
+                          </div>
                         </div>
 
                         <div className="space-y-1 pt-2 border-t border-slate-800/80 text-[11px] font-mono">

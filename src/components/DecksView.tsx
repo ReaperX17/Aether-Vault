@@ -2222,30 +2222,49 @@ export const DecksView: React.FC<DecksViewProps> = ({
                       </>
                     )}
 
-                    <button
-                      type="button"
-                      onClick={() =>
-                        handleCopyText(
-                          masterBuyList.items
-                            .map(m => `${m.missing_qty} ${m.name} [${m.set_code.toUpperCase()}]`)
-                            .join('\n'),
-                          'master_missing'
-                        )
-                      }
-                      className="px-3.5 py-2 rounded-xl bg-sky-500/20 hover:bg-sky-500/30 border border-sky-500/40 text-sky-200 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
-                    >
-                      {copiedType === 'master_missing' ? (
-                        <>
-                          <Check className="w-4 h-4 text-emerald-400" />
-                          Copied Buy List!
-                        </>
-                      ) : (
-                        <>
-                          <Copy className="w-4 h-4" />
-                          Copy Mass Entry (TCG / CK)
-                        </>
-                      )}
-                    </button>
+                    {(() => {
+                      const selectedMasterItems = masterBuyList.items.filter(m =>
+                        selectedMasterBuylistKeys.has(m.key)
+                      );
+                      const itemsToCopy =
+                        selectedMasterItems.length > 0 ? selectedMasterItems : masterBuyList.items;
+                      const copyingSelected = selectedMasterItems.length > 0;
+                      return (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleCopyText(
+                              itemsToCopy
+                                .map(m => `${m.missing_qty} ${m.name} [${m.set_code.toUpperCase()}]`)
+                                .join('\n'),
+                              'master_missing'
+                            )
+                          }
+                          className="px-3.5 py-2 rounded-xl bg-sky-500/20 hover:bg-sky-500/30 border border-sky-500/40 text-sky-200 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                          title={
+                            copyingSelected
+                              ? `Copy only the ${selectedMasterItems.length} selected card(s)`
+                              : 'Copy all cards in the Buy List'
+                          }
+                        >
+                          {copiedType === 'master_missing' ? (
+                            <>
+                              <Check className="w-4 h-4 text-emerald-400" />
+                              {copyingSelected
+                                ? `Copied Selected (${selectedMasterItems.length})!`
+                                : 'Copied Buy List!'}
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="w-4 h-4" />
+                              {copyingSelected
+                                ? `Copy Selected (${selectedMasterItems.length})`
+                                : 'Copy Mass Entry (TCG / CK)'}
+                            </>
+                          )}
+                        </button>
+                      );
+                    })()}
 
                     <button
                       type="button"
@@ -3046,8 +3065,17 @@ export const DecksView: React.FC<DecksViewProps> = ({
     URL.revokeObjectURL(url);
   }
 
+  function getSelectedMissingCards(): MissingCardEntry[] {
+    return ownership.missingCards.filter(m => {
+      const rowId = getMissingItemRowId(m, cards);
+      return typeof rowId === 'number' && selectedCardRowIds.has(rowId);
+    });
+  }
+
   function buildMissingCardsMassEntry() {
-    return ownership.missingCards
+    const selected = getSelectedMissingCards();
+    const itemsToCopy = selected.length > 0 ? selected : ownership.missingCards;
+    return itemsToCopy
       .map(m => `${m.missing_qty} ${m.name} [${m.set_code.toUpperCase()}]`)
       .join('\n');
   }
@@ -3270,23 +3298,38 @@ export const DecksView: React.FC<DecksViewProps> = ({
                 </>
               )}
 
-              <button
-                type="button"
-                onClick={() => handleCopyText(buildMissingCardsMassEntry(), copyKey)}
-                className="px-3 py-1.5 rounded-xl bg-sky-500/20 hover:bg-sky-500/30 border border-sky-500/40 text-sky-200 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
-              >
-                {copiedType === copyKey ? (
-                  <>
-                    <Check className="w-3.5 h-3.5 text-emerald-400" />
-                    Copied Buy List!
-                  </>
-                ) : (
-                  <>
-                    <Copy className="w-3.5 h-3.5" />
-                    Copy Buy List (TCG / CK)
-                  </>
-                )}
-              </button>
+              {(() => {
+                const selectedForCopy = getSelectedMissingCards();
+                const copyingSelected = selectedForCopy.length > 0;
+                return (
+                  <button
+                    type="button"
+                    onClick={() => handleCopyText(buildMissingCardsMassEntry(), copyKey)}
+                    className="px-3 py-1.5 rounded-xl bg-sky-500/20 hover:bg-sky-500/30 border border-sky-500/40 text-sky-200 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                    title={
+                      copyingSelected
+                        ? `Copy only the ${selectedForCopy.length} selected card(s)`
+                        : 'Copy all cards in this Buy List'
+                    }
+                  >
+                    {copiedType === copyKey ? (
+                      <>
+                        <Check className="w-3.5 h-3.5 text-emerald-400" />
+                        {copyingSelected
+                          ? `Copied Selected (${selectedForCopy.length})!`
+                          : 'Copied Buy List!'}
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5" />
+                        {copyingSelected
+                          ? `Copy Selected (${selectedForCopy.length})`
+                          : 'Copy Buy List (TCG / CK)'}
+                      </>
+                    )}
+                  </button>
+                );
+              })()}
 
               <button
                 type="button"

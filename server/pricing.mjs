@@ -1312,17 +1312,43 @@ async function tryGeminiVisionRead(imageBase64) {
   return null;
 }
 
+const TYPE_LINE_NOISE = new Set([
+  'creature', 'legendary creature', 'artifact', 'legendary artifact', 'enchantment',
+  'legendary enchantment', 'instant', 'sorcery', 'planeswalker', 'legendary planeswalker',
+  'land', 'basic land', 'legendary land', 'artifact creature', 'enchantment creature',
+  'tribal instant', 'tribal sorcery', 'kindred instant', 'kindred sorcery', 'battle'
+]);
+
 /**
- * Match a scanned MTG card using OCR title text, bottom-left collector info, and optional Gemini Vision boost.
+ * Match a scanned MTG card using OCR title text, multiple candidate lines, bottom-left collector info,
+ * and optional Gemini Vision boost.
  */
 export async function matchCardFromOcr({
   rawTitle = '',
+  rawLines = [],
   rawCollector = '',
   setCode: explicitSetCode = '',
   collectorNumber: explicitCollectorNumber = '',
   imageBase64 = ''
 } = {}) {
-  let cleanedTitle = cleanOcrTitle(rawTitle);
+  // Collect all plausible candidate title lines (from multi-pass OCR or single string)
+  const rawLinePool = [
+    ...(Array.isArray(rawLines) ? rawLines : []),
+    ...String(rawTitle || '').split(/\r?\n/)
+  ];
+  const candidateTitles = [];
+  const seenCleaned = new Set();
+  for (const rl of rawLinePool) {
+    const cleaned = cleanOcrTitle(rl);
+    const low = cleaned.toLowerCase();
+    if (cleaned.length < 2) continue;
+    if (TYPE_LINE_NOISE.has(low)) continue;
+    if (seenCleaned.has(low)) continue;
+    seenCleaned.add(low);
+    candidateTitles.push(cleaned);
+  }
+
+  let cleanedTitle = candidateTitles[0] || cleanOcrTitle(rawTitle);
   let { setCode, collectorNumber } = parseCollectorText(rawCollector, explicitSetCode, explicitCollectorNumber);
   let matchSource = 'local_fuzzy';
 
@@ -1331,6 +1357,9 @@ export async function matchCardFromOcr({
     const vision = await tryGeminiVisionRead(imageBase64);
     if (vision?.name) {
       cleanedTitle = vision.name;
+      if (!seenCleaned.has(vision.name.toLowerCase())) {
+        candidateTitles.unshift(vision.name);
+      }
       if (vision.set_code) setCode = vision.set_code;
       if (vision.collector_number) collectorNumber = vision.collector_number;
       matchSource = 'gemini_vision';
@@ -1340,7 +1369,12 @@ export async function matchCardFromOcr({
   const candidates = [];
   const seenIds = new Set();
   const pushCandidate = (card, score) => {
-    if (!card || !card.scryfall_id || seenIds.has(card.scryfall_id)) return;
+    if (!card || !card.scryfall_id) return;
+    if (seenIds.has(card.scryfall_id)) {
+      const existing = candidates.find(x => x.card.scryfall_id === card.scryfall_id);
+      if (existing && score > existing.score) existing.score = score;
+      return;
+    }
     seenIds.add(card.scryfall_id);
     candidates.push({ card, score });
   };
@@ -1349,80 +1383,108 @@ export async function matchCardFromOcr({
   if (setCode && collectorNumber) {
     const exactPrint = await lookupExactPrinting(setCode, collectorNumber);
     if (exactPrint) {
-      const titleSim = cleanedTitle
-        ? computeTitleSimilarity(cleanedTitle.toLowerCase(), String(exactPrint.name || '').toLowerCase())
-        : 0.9;
-      // Trust exact set+collector hit if no title was read OR title doesn't completely contradict it
-      if (!cleanedTitle || titleSim >= 0.35 || matchSource === 'gemini_vision') {
+      const bestLineSim =
+        candidateTitles.length > 0
+          ? Math.max(
+              ...candidateTitles.map(t =>
+                computeTitleSimilarity(t.toLowerCase(), String(exactPrint.name || '').toLowerCase())
+              )
+            )
+          : 0.9;
+      // Trust exact set+collector hit if no title was read OR any OCR line resembles the card name
+      if (candidateTitles.length === 0 || bestLineSim >= 0.30 || matchSource === 'gemini_vision') {
         pushCandidate(exactPrint, 0.99);
+        cleanedTitle = exactPrint.name;
         matchSource = matchSource === 'gemini_vision' ? 'gemini_vision_exact' : 'collector_exact';
       }
     }
   }
 
-  // Stage 2: Fast in-memory fuzzy match against local SQLite catalog (13k+ cards in <4ms)
-  const qLower = cleanedTitle.toLowerCase();
-  if (qLower.length >= 2) {
+  // Stage 2: Fast in-memory fuzzy match across ALL candidate OCR lines against 13k+ local catalog (<5ms)
+  const queriesToTest = candidateTitles.slice(0, 6);
+  if (queriesToTest.length > 0) {
     const catalog = ensureLocalCatalogLoaded();
-    const scoredLocal = [];
-    for (const entry of catalog) {
-      const sim = computeTitleSimilarity(qLower, entry.lowerName);
-      if (sim >= 0.48) {
-        const setBonus = setCode && String(entry.card.set_code || '').toLowerCase() === setCode ? 0.06 : 0;
-        scoredLocal.push({ card: entry.card, score: Math.min(0.98, sim + setBonus) });
+    const bestByCardId = new Map();
+
+    for (let li = 0; li < queriesToTest.length; li++) {
+      const qLower = queriesToTest[li].toLowerCase();
+      if (qLower.length < 2) continue;
+      // Earlier lines (closer to top of card) get a tiny priority tie-breaker
+      const lineBias = li === 0 ? 0.02 : 0;
+      for (const entry of catalog) {
+        const sim = computeTitleSimilarity(qLower, entry.lowerName);
+        if (sim >= 0.42) {
+          const setBonus = setCode && String(entry.card.set_code || '').toLowerCase() === setCode ? 0.06 : 0;
+          const total = Math.min(0.98, sim + setBonus + lineBias);
+          const prev = bestByCardId.get(entry.card.scryfall_id);
+          if (!prev || total > prev.score) {
+            bestByCardId.set(entry.card.scryfall_id, { card: entry.card, score: total, matchedQuery: queriesToTest[li] });
+          }
+        }
       }
     }
-    scoredLocal.sort((a, b) => b.score - a.score);
+
+    const scoredLocal = Array.from(bestByCardId.values()).sort((a, b) => b.score - a.score);
+    if (scoredLocal.length > 0 && scoredLocal[0].matchedQuery) {
+      cleanedTitle = scoredLocal[0].matchedQuery;
+    }
     for (const item of scoredLocal.slice(0, 8)) {
       pushCandidate(item.card, item.score);
     }
   }
 
-  // Stage 3: Live Scryfall fuzzy lookup if best score is below high confidence or we need an exact set printing
+  // Stage 3: Live Scryfall fuzzy lookup on the best candidate line(s) if confidence < 88% or set code needs exact print
   const topScoreSoFar = candidates.length > 0 ? candidates[0].score : 0;
-  if (cleanedTitle.length >= 3 && (topScoreSoFar < 0.88 || (setCode && matchSource !== 'collector_exact'))) {
-    const fuzzyParams = new URLSearchParams({ fuzzy: cleanedTitle });
-    if (setCode) fuzzyParams.set('set', setCode);
-    const fuzzyRes = await fetchScryfallWithRetry(
-      `https://api.scryfall.com/cards/named?${fuzzyParams.toString()}`,
-      {},
-      0,
-      3500
-    ).catch(() => null);
-
-    if (fuzzyRes && fuzzyRes.ok) {
-      const raw = await fuzzyRes.json().catch(() => null);
-      if (raw && raw.id) {
-        const norm = normalizeScryfallCard(raw);
-        batchUpsertCardsDeferred([norm]);
-        const sim = Math.max(0.89, computeTitleSimilarity(qLower, norm.name.toLowerCase()));
-        pushCandidate(norm, setCode && norm.set_code.toLowerCase() === setCode ? 0.97 : sim);
-        if (matchSource === 'local_fuzzy') matchSource = 'scryfall_fuzzy';
-      }
-    } else if (setCode) {
-      // Retry without set restriction in case OCR misread the set code
-      const retryRes = await fetchScryfallWithRetry(
-        `https://api.scryfall.com/cards/named?fuzzy=${encodeURIComponent(cleanedTitle)}`,
+  const fuzzyQueries = queriesToTest.filter(q => q.length >= 3).slice(0, 2);
+  if (fuzzyQueries.length > 0 && (topScoreSoFar < 0.88 || (setCode && matchSource !== 'collector_exact'))) {
+    for (const fq of fuzzyQueries) {
+      const fqLower = fq.toLowerCase();
+      const fuzzyParams = new URLSearchParams({ fuzzy: fq });
+      if (setCode) fuzzyParams.set('set', setCode);
+      const fuzzyRes = await fetchScryfallWithRetry(
+        `https://api.scryfall.com/cards/named?${fuzzyParams.toString()}`,
         {},
         0,
         3500
       ).catch(() => null);
-      if (retryRes && retryRes.ok) {
-        const raw = await retryRes.json().catch(() => null);
+
+      if (fuzzyRes && fuzzyRes.ok) {
+        const raw = await fuzzyRes.json().catch(() => null);
         if (raw && raw.id) {
           const norm = normalizeScryfallCard(raw);
           batchUpsertCardsDeferred([norm]);
-          const sim = Math.max(0.87, computeTitleSimilarity(qLower, norm.name.toLowerCase()));
-          pushCandidate(norm, sim);
+          const sim = Math.max(0.89, computeTitleSimilarity(fqLower, norm.name.toLowerCase()));
+          pushCandidate(norm, setCode && norm.set_code.toLowerCase() === setCode ? 0.97 : sim);
           if (matchSource === 'local_fuzzy') matchSource = 'scryfall_fuzzy';
+          break;
+        }
+      } else if (setCode) {
+        // Retry without set restriction in case OCR misread the set code
+        const retryRes = await fetchScryfallWithRetry(
+          `https://api.scryfall.com/cards/named?fuzzy=${encodeURIComponent(fq)}`,
+          {},
+          0,
+          3500
+        ).catch(() => null);
+        if (retryRes && retryRes.ok) {
+          const raw = await retryRes.json().catch(() => null);
+          if (raw && raw.id) {
+            const norm = normalizeScryfallCard(raw);
+            batchUpsertCardsDeferred([norm]);
+            const sim = Math.max(0.87, computeTitleSimilarity(fqLower, norm.name.toLowerCase()));
+            pushCandidate(norm, sim);
+            if (matchSource === 'local_fuzzy') matchSource = 'scryfall_fuzzy';
+            break;
+          }
         }
       }
     }
 
-    // If still sparse candidates, run a live Scryfall search for the cleaned words
+    // If still sparse candidates, run a live Scryfall search for the cleaned title
     if (candidates.length < 3 && cleanedTitle.length >= 3) {
       const live = await searchScryfallCards(cleanedTitle, 1, 6, { localOnly: false }).catch(() => null);
       if (live && Array.isArray(live.data)) {
+        const qLower = cleanedTitle.toLowerCase();
         for (const c of live.data) {
           const sim = computeTitleSimilarity(qLower, String(c.name || '').toLowerCase());
           pushCandidate(c, Math.max(0.55, sim));

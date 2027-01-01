@@ -481,7 +481,7 @@ function getSecurityHeaders(isPublic = false) {
     'Referrer-Policy': 'strict-origin-when-cross-origin',
     'Permissions-Policy': 'camera=(self), microphone=(), geolocation=(), payment=()',
     'Content-Security-Policy':
-      "default-src 'self'; img-src 'self' data: blob: https://*.scryfall.io https://*.scryfall.com https://api.qrserver.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' https://cdn.jsdelivr.net blob:; worker-src 'self' blob:; connect-src 'self' https://api.scryfall.com https://cdn.jsdelivr.net data: blob:; frame-ancestors 'self';"
+      "default-src 'self'; img-src 'self' data: blob: https://*.scryfall.io https://*.scryfall.com https://api.qrserver.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; script-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' https://cdn.jsdelivr.net blob:; worker-src 'self' blob: https://cdn.jsdelivr.net; child-src 'self' blob:; connect-src 'self' https://api.scryfall.com https://cdn.jsdelivr.net data: blob:; frame-ancestors 'self';"
   };
   if (isPublic) {
     headers['Strict-Transport-Security'] = 'max-age=31536000; includeSubDomains';
@@ -661,6 +661,35 @@ async function handleApi(req, res, url) {
   }
 
   try {
+    // Same-origin Tesseract.js OCR worker & WASM core assets (prevents cross-origin worker CSP blocks on mobile Safari/Chrome)
+    if (method === 'GET' && pathname.startsWith('/api/ocr-assets/')) {
+      const rel = pathname.slice('/api/ocr-assets/'.length);
+      let filePath = null;
+      if (rel === 'worker.min.js') {
+        filePath = path.resolve(__dirname, '..', 'node_modules', 'tesseract.js', 'dist', 'worker.min.js');
+      } else if (rel.startsWith('core/')) {
+        const fname = path.basename(rel.slice('core/'.length));
+        if (/^tesseract-core[a-z0-9._-]*\.(?:js|wasm)$/i.test(fname)) {
+          filePath = path.resolve(__dirname, '..', 'node_modules', 'tesseract.js-core', fname);
+        }
+      }
+      if (!filePath || !fs.existsSync(filePath)) {
+        res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('Not found');
+        return;
+      }
+      const ext = path.extname(filePath).toLowerCase();
+      const contentType = ext === '.wasm' ? 'application/wasm' : 'application/javascript; charset=utf-8';
+      const data = fs.readFileSync(filePath);
+      res.writeHead(200, {
+        'Content-Type': contentType,
+        'Cache-Control': 'public, max-age=31536000, immutable',
+        ...getSecurityHeaders(isProd)
+      });
+      res.end(data);
+      return;
+    }
+
     // Real-time Server-Sent Events (SSE) stream for instant live updates across tabs & users
     if (pathname === '/api/events' && method === 'GET') {
       res.writeHead(200, {
@@ -2319,6 +2348,7 @@ async function handleApi(req, res, url) {
       const body = await readJsonBody(req);
       const result = await matchCardFromOcr({
         rawTitle: body.rawTitle || '',
+        rawLines: Array.isArray(body.rawLines) ? body.rawLines : [],
         rawCollector: body.rawCollector || '',
         setCode: body.setCode || '',
         collectorNumber: body.collectorNumber || '',

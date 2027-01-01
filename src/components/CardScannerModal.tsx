@@ -56,8 +56,8 @@ interface OcrMatchResponse {
 /**
  * Preprocess a cropped card canvas region for crisp OCR:
  * - Convert to luminance grayscale
- * - Auto-invert dark-background crops (e.g. white text on black MTG collector border!)
- * - Apply percentile contrast stretch so glare/shadows don't wash out letters
+ * - Optional polarity mode: 'normal' (keep dark text on light), 'invert' (white text on dark), 'auto' (invert if dark)
+ * - Percentile contrast stretch (4th-96th) so glare/shadows don't wash out letters
  */
 function preprocessCanvasForOcr(
   source: HTMLCanvasElement | HTMLVideoElement | HTMLImageElement,
@@ -66,8 +66,8 @@ function preprocessCanvasForOcr(
   sw: number,
   sh: number,
   targetWidth: number,
-  autoInvertDarkBg = true
-): HTMLCanvasElement {
+  invertMode: 'normal' | 'invert' | 'auto' = 'normal'
+): { canvas: HTMLCanvasElement; avgLum: number } {
   const safeSw = Math.max(4, Math.round(sw));
   const safeSh = Math.max(4, Math.round(sh));
   const scale = Math.max(1, targetWidth / safeSw);
@@ -78,7 +78,7 @@ function preprocessCanvasForOcr(
   canvas.width = outW;
   canvas.height = outH;
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
-  if (!ctx) return canvas;
+  if (!ctx) return { canvas, avgLum: 128 };
 
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = 'high';
@@ -99,7 +99,7 @@ function preprocessCanvasForOcr(
   }
 
   const avgLum = lumSum / Math.max(1, pixelCount);
-  const shouldInvert = autoInvertDarkBg && avgLum < 112;
+  const shouldInvert = invertMode === 'invert' || (invertMode === 'auto' && avgLum < 115);
 
   // Compute 4th and 96th percentile bounds for robust contrast stretching
   let lowBound = 0;
@@ -115,15 +115,15 @@ function preprocessCanvasForOcr(
       break;
     }
   }
-  const range = Math.max(16, highBound - lowBound);
+  const range = Math.max(18, highBound - lowBound);
 
   for (let i = 0, p = 0; i < data.length; i += 4, p++) {
     let v = ((lum[p] - lowBound) * 255) / range;
     if (v < 0) v = 0;
     else if (v > 255) v = 255;
     if (shouldInvert) v = 255 - v;
-    // Gentle S-curve boost to sharpen text edges without destroying thin serifs
-    v = v < 128 ? v * 0.88 : Math.min(255, 128 + (v - 128) * 1.15);
+    // Gentle S-curve contrast boost to sharpen letters
+    v = v < 128 ? v * 0.85 : Math.min(255, 128 + (v - 128) * 1.18);
     const rounded = Math.round(v);
     data[i] = rounded;
     data[i + 1] = rounded;
@@ -132,7 +132,14 @@ function preprocessCanvasForOcr(
   }
 
   ctx.putImageData(imgData, 0, 0);
-  return canvas;
+  return { canvas, avgLum };
+}
+
+function extractCleanLines(text: string): string[] {
+  return String(text || '')
+    .split(/\r?\n/)
+    .map(l => l.trim())
+    .filter(l => l.replace(/[^A-Za-z0-9]/g, '').length >= 2);
 }
 
 /**
@@ -217,12 +224,17 @@ export const CardScannerModal: React.FC<CardScannerModalProps> = ({
   const [torchOn, setTorchOn] = useState(false);
   const [autoScanEnabled, setAutoScanEnabled] = useState(false);
   const [autoAddEnabled, setAutoAddEnabled] = useState(false);
+  const [sensitivity, setSensitivity] = useState<'high' | 'normal' | 'strict'>('high');
+  const [autoScanHint, setAutoScanHint] = useState<string>('');
 
   // OCR & scanning state
   const [ocrStatus, setOcrStatus] = useState<'idle' | 'loading_engine' | 'ready' | 'error'>('idle');
+  const [ocrErrorMsg, setOcrErrorMsg] = useState<string | null>(null);
+  const [ocrProgressPct, setOcrProgressPct] = useState<number>(0);
   const [scanning, setScanning] = useState(false);
   const [scanPulse, setScanPulse] = useState(false);
   const [lastPreviewThumb, setLastPreviewThumb] = useState<string | null>(null);
+  const [lastTitleCropPreview, setLastTitleCropPreview] = useState<string | null>(null);
   const [ocrRawText, setOcrRawText] = useState('');
   const [editableQuery, setEditableQuery] = useState('');
   const [detectedSetInfo, setDetectedSetInfo] = useState<{ setCode: string; collectorNumber: string }>({
@@ -281,22 +293,35 @@ export const CardScannerModal: React.FC<CardScannerModalProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [isOpen, showPrintingPicker, onClose]);
 
-  // Lazy-initialize a single warm Tesseract.js English OCR worker for fast repeat scans
+  // Lazy-initialize a single warm Tesseract.js English OCR worker served from same-origin /api/ocr-assets/
   const ensureOcrWorker = useCallback(async () => {
     if (ocrWorkerRef.current) return ocrWorkerRef.current;
     if (ocrLoadingPromiseRef.current) return ocrLoadingPromiseRef.current;
 
     setOcrStatus('loading_engine');
+    setOcrErrorMsg(null);
     const promise = (async () => {
       try {
         const Tesseract = await import('tesseract.js');
-        const worker = await Tesseract.createWorker('eng');
+        const origin = typeof window !== 'undefined' ? window.location.origin : '';
+        const worker = await Tesseract.createWorker('eng', 1, {
+          workerPath: `${origin}/api/ocr-assets/worker.min.js`,
+          corePath: `${origin}/api/ocr-assets/core`,
+          workerBlobURL: false,
+          logger: (m: any) => {
+            if (m && typeof m.progress === 'number') {
+              setOcrProgressPct(Math.round(m.progress * 100));
+            }
+          }
+        });
         ocrWorkerRef.current = worker;
         setOcrStatus('ready');
+        setOcrProgressPct(100);
         return worker;
-      } catch (err) {
+      } catch (err: any) {
         console.error('Failed to initialize OCR engine:', err);
         setOcrStatus('error');
+        setOcrErrorMsg(err?.message || 'OCR engine could not initialize.');
         throw err;
       } finally {
         ocrLoadingPromiseRef.current = null;
@@ -527,69 +552,128 @@ export const CardScannerModal: React.FC<CardScannerModalProps> = ({
           setLastPreviewThumb(cardJpegB64);
         }
 
-        // Crop 1: Title Bar (top ~4.5%..15.5%, left 5%..80% — avoids mana symbols on right)
-        const titleCanvas = preprocessCanvasForOcr(
-          source,
-          cardBox.x + cardBox.w * 0.05,
-          cardBox.y + cardBox.h * 0.042,
-          cardBox.w * 0.76,
-          cardBox.h * 0.115,
-          760,
-          true
-        );
-
-        // Crop 2: Bottom-left Collector Info (set code + collector number, auto-inverts white-on-black!)
-        const collectorCanvas = preprocessCanvasForOcr(
+        // Crop 1: Generous Title Bar (y: 2%..22%, x: 3%..88% — tolerates cards held slightly smaller/lower/tilted)
+        const titleCrop1 = preprocessCanvasForOcr(
           source,
           cardBox.x + cardBox.w * 0.03,
-          cardBox.y + cardBox.h * 0.885,
-          cardBox.w * 0.48,
-          cardBox.h * 0.105,
-          560,
-          true
+          cardBox.y + cardBox.h * 0.02,
+          cardBox.w * 0.85,
+          cardBox.h * 0.20,
+          840,
+          'normal'
+        );
+        setLastTitleCropPreview(titleCrop1.canvas.toDataURL('image/jpeg', 0.78));
+
+        // Crop 2: Bottom-left Collector Info (set code + collector number, auto-inverts white-on-black border!)
+        const collectorCrop = preprocessCanvasForOcr(
+          source,
+          cardBox.x + cardBox.w * 0.01,
+          cardBox.y + cardBox.h * 0.83,
+          cardBox.w * 0.60,
+          cardBox.h * 0.16,
+          640,
+          'auto'
         );
 
-        let rawTitle = '';
+        const collectedLines: string[] = [];
         let rawCollector = '';
+        let ocrFailedMessage = '';
 
+        const runMatchApi = async (lines: string[], collectorTxt: string) => {
+          const res = await fetch('/api/scryfall/ocr-match', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              rawTitle: lines[0] || '',
+              rawLines: lines,
+              rawCollector: collectorTxt,
+              imageBase64: cardJpegB64
+            })
+          });
+          if (!res.ok) throw new Error(`Match failed (HTTP ${res.status})`);
+          return (await res.json()) as OcrMatchResponse;
+        };
+
+        let worker: any = null;
         try {
-          const worker = await ensureOcrWorker();
-          // Single-line mode for card title bar
-          await worker.setParameters({
-            tessedit_pageseg_mode: '7' as any
-          });
-          const titleRes = await worker.recognize(titleCanvas);
-          rawTitle = (titleRes?.data?.text || '').trim();
-
-          // Sparse block mode for bottom-left collector info (set code + collector #)
-          await worker.setParameters({
-            tessedit_pageseg_mode: '6' as any
-          });
-          const colRes = await worker.recognize(collectorCanvas);
-          rawCollector = (colRes?.data?.text || '').trim();
-        } catch (ocrErr) {
-          console.warn('Local OCR pass failed, falling back to server match:', ocrErr);
+          worker = await ensureOcrWorker();
+        } catch (ocrErr: any) {
+          ocrFailedMessage = ocrErr?.message || 'OCR engine failed to load';
         }
 
-        setOcrRawText(rawTitle);
+        if (worker) {
+          try {
+            // Pass 1: Standard dark-on-light title band using PSM 6 (SINGLE_BLOCK — far more resilient than PSM 7)
+            await worker.setParameters({ tessedit_pageseg_mode: '6' as any });
+            const titleRes = await worker.recognize(titleCrop1.canvas);
+            for (const line of extractCleanLines(titleRes?.data?.text || '')) {
+              if (!collectedLines.includes(line)) collectedLines.push(line);
+            }
 
-        // Match against local 13k+ catalog + Scryfall fuzzy + optional server Vision
-        const res = await fetch('/api/scryfall/ocr-match', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            rawTitle,
-            rawCollector,
-            imageBase64: cardJpegB64
-          })
-        });
+            // Pass 1b: If the title band is dark (full-art / Secret Lair / black border glare) or read nothing, try inverted polarity
+            if (collectedLines.length === 0 || titleCrop1.avgLum < 120) {
+              const titleCropInv = preprocessCanvasForOcr(
+                source,
+                cardBox.x + cardBox.w * 0.03,
+                cardBox.y + cardBox.h * 0.02,
+                cardBox.w * 0.85,
+                cardBox.h * 0.20,
+                840,
+                'invert'
+              );
+              const invRes = await worker.recognize(titleCropInv.canvas);
+              for (const line of extractCleanLines(invRes?.data?.text || '')) {
+                if (!collectedLines.includes(line)) collectedLines.push(line);
+              }
+            }
 
-        if (!res.ok) {
-          throw new Error(`Match failed (HTTP ${res.status})`);
+            // Pass 1c: Bottom-left collector line with SPARSE_TEXT (PSM 11)
+            await worker.setParameters({ tessedit_pageseg_mode: '11' as any });
+            const colRes = await worker.recognize(collectorCrop.canvas);
+            rawCollector = (colRes?.data?.text || '').trim();
+          } catch (ocrErr: any) {
+            ocrFailedMessage = ocrErr?.message || 'OCR read error';
+          }
         }
 
-        const data: OcrMatchResponse = await res.json();
-        setEditableQuery(data.cleanedTitle || rawTitle);
+        let data = await runMatchApi(collectedLines, rawCollector);
+
+        // Pass 2 (Deep Fallback): If Pass 1 didn't lock cleanly (< 74% confidence), scan the wider top 42% with SPARSE_TEXT
+        if (worker && (!data.bestMatch || (data.confidence || 0) < 74)) {
+          try {
+            const wideTopCrop = preprocessCanvasForOcr(
+              source,
+              cardBox.x + cardBox.w * 0.02,
+              cardBox.y + cardBox.h * 0.01,
+              cardBox.w * 0.94,
+              cardBox.h * 0.42,
+              900,
+              'normal'
+            );
+            await worker.setParameters({ tessedit_pageseg_mode: '11' as any });
+            const wideRes = await worker.recognize(wideTopCrop.canvas);
+            const extraLines = extractCleanLines(wideRes?.data?.text || '');
+            let addedNew = false;
+            for (const line of extraLines) {
+              if (!collectedLines.includes(line)) {
+                collectedLines.push(line);
+                addedNew = true;
+              }
+            }
+            if (addedNew) {
+              const retryData = await runMatchApi(collectedLines, rawCollector);
+              if (retryData.bestMatch && (retryData.confidence || 0) >= (data.confidence || 0)) {
+                data = retryData;
+              }
+            }
+          } catch {
+            // keep Pass 1 result
+          }
+        }
+
+        const rawTitleSummary = collectedLines.slice(0, 2).join(' | ');
+        setOcrRawText(rawTitleSummary);
+        setEditableQuery(data.cleanedTitle || collectedLines[0] || '');
         setDetectedSetInfo({
           setCode: data.detectedSetCode || '',
           collectorNumber: data.detectedCollectorNumber || ''
@@ -601,16 +685,21 @@ export const CardScannerModal: React.FC<CardScannerModalProps> = ({
         setQuantity(1);
 
         if (!data.bestMatch) {
-          setScanMessage(
-            rawTitle
-              ? `Read "${data.cleanedTitle || rawTitle}" — couldn't lock onto a card. Tilt slightly to reduce glare or edit the name below.`
-              : 'Could not read card title clearly. Line up the card name inside the top amber bar and hold steady.'
-          );
+          if (ocrFailedMessage) {
+            setScanMessage(`OCR issue: ${ocrFailedMessage}. Try refreshing or typing the card name below.`);
+          } else {
+            setScanMessage(
+              rawTitleSummary
+                ? `Read "${data.cleanedTitle || rawTitleSummary}" — couldn't lock onto a card. Tilt slightly to reduce glare or edit the name below.`
+                : 'No readable text found inside the amber Card Name box. Move closer so the card fills the frame (check the mini crop preview below).'
+            );
+          }
         } else {
           if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
             navigator.vibrate(20);
           }
-          if (autoAddEnabled && (data.confidence || 0) >= 86) {
+          const autoAddThreshold = sensitivity === 'high' ? 80 : sensitivity === 'normal' ? 86 : 92;
+          if (autoAddEnabled && (data.confidence || 0) >= autoAddThreshold) {
             await addCardToVault(data.bestMatch, 1);
           }
         }
@@ -622,7 +711,7 @@ export const CardScannerModal: React.FC<CardScannerModalProps> = ({
         lastAutoScanAtRef.current = Date.now();
       }
     },
-    [ensureOcrWorker, autoAddEnabled, addCardToVault]
+    [ensureOcrWorker, autoAddEnabled, sensitivity, addCardToVault]
   );
 
   // Trigger scan from the live video viewfinder
@@ -633,13 +722,24 @@ export const CardScannerModal: React.FC<CardScannerModalProps> = ({
     void processCardRegion(video, box);
   }, [cameraReady, processCardRegion]);
 
-  // Hands-free Auto-Scan loop: detects when a new card enters the frame and settles steady
+  // Hands-free Auto-Scan loop with configurable handheld sensitivity (High / Normal / Strict)
   useEffect(() => {
     if (!isOpen || !cameraReady || !autoScanEnabled) {
       prevSamplePixelsRef.current = null;
       steadyTicksRef.current = 0;
+      setAutoScanHint('');
       return;
     }
+
+    // Allow immediate first scan when Auto-Scan is turned on
+    motionSinceLastScanRef.current = true;
+    steadyTicksRef.current = 0;
+    setAutoScanHint('Hold card in frame...');
+
+    const steadyMaxDelta = sensitivity === 'high' ? 15 : sensitivity === 'normal' ? 10 : 6.5;
+    const motionResetDelta = sensitivity === 'high' ? 18 : sensitivity === 'normal' ? 15 : 12;
+    const requiredTicks = sensitivity === 'high' ? 1 : 2;
+    const cooldownMs = sensitivity === 'high' ? 1900 : 2400;
 
     const sampleCanvas = document.createElement('canvas');
     sampleCanvas.width = 48;
@@ -667,26 +767,31 @@ export const CardScannerModal: React.FC<CardScannerModalProps> = ({
         }
         const meanDelta = diffSum / count;
 
-        if (meanDelta > 14) {
-          // Card moved or swapped!
+        if (meanDelta > motionResetDelta) {
           motionSinceLastScanRef.current = true;
           steadyTicksRef.current = 0;
-        } else if (meanDelta < 6.5) {
+          setAutoScanHint('Card moving — hold steady...');
+        } else if (meanDelta <= steadyMaxDelta) {
           steadyTicksRef.current += 1;
-          const cooledDown = Date.now() - lastAutoScanAtRef.current > 2400;
-          if (motionSinceLastScanRef.current && steadyTicksRef.current >= 2 && cooledDown) {
+          const cooledDown = Date.now() - lastAutoScanAtRef.current > cooldownMs;
+          if (motionSinceLastScanRef.current && steadyTicksRef.current >= requiredTicks && cooledDown) {
             motionSinceLastScanRef.current = false;
             steadyTicksRef.current = 0;
+            setAutoScanHint('Scanning!');
             void processCardRegion(video, box);
+          } else if (motionSinceLastScanRef.current) {
+            setAutoScanHint('Locking on...');
+          } else {
+            setAutoScanHint('Swap next card (or tap frame)');
           }
         }
       }
 
       prevSamplePixelsRef.current = new Uint8ClampedArray(curr);
-    }, 380);
+    }, 350);
 
     return () => clearInterval(interval);
-  }, [isOpen, cameraReady, autoScanEnabled, processCardRegion]);
+  }, [isOpen, cameraReady, autoScanEnabled, sensitivity, processCardRegion]);
 
   // Fallback: handle native phone camera capture or photo library upload
   const handleFilePhotoSelected = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -779,7 +884,16 @@ export const CardScannerModal: React.FC<CardScannerModalProps> = ({
                 {ocrStatus === 'loading_engine' && (
                   <span className="px-2 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/35 text-amber-300 text-[10px] font-bold inline-flex items-center gap-1">
                     <Loader2 className="w-3 h-3 animate-spin" />
-                    Loading OCR...
+                    Loading OCR {ocrProgressPct > 0 ? `${ocrProgressPct}%` : '...'}
+                  </span>
+                )}
+                {ocrStatus === 'error' && (
+                  <span
+                    className="px-2 py-0.5 rounded-full bg-rose-500/20 border border-rose-500/40 text-rose-200 text-[10px] font-bold inline-flex items-center gap-1"
+                    title={ocrErrorMsg || 'OCR failed to load'}
+                  >
+                    <AlertCircle className="w-3 h-3" />
+                    OCR Error
                   </span>
                 )}
                 {ocrStatus === 'ready' && (
@@ -865,6 +979,17 @@ export const CardScannerModal: React.FC<CardScannerModalProps> = ({
             <option value="DMG">DMG</option>
           </select>
 
+          <select
+            value={sensitivity}
+            onChange={e => setSensitivity(e.target.value as 'high' | 'normal' | 'strict')}
+            className="px-2 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-sky-300 font-bold text-xs"
+            title="Auto-Scan sensitivity (High works best handheld)"
+          >
+            <option value="high">Sensitivity: High</option>
+            <option value="normal">Sensitivity: Normal</option>
+            <option value="strict">Sensitivity: Strict</option>
+          </select>
+
           <label
             className="ml-auto inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-800 text-[11px] font-bold text-slate-300 cursor-pointer select-none"
             title="Automatically add high-confidence matches straight into your Collection"
@@ -891,9 +1016,12 @@ export const CardScannerModal: React.FC<CardScannerModalProps> = ({
               className={`w-full h-full object-cover ${cameraReady ? 'opacity-100' : 'opacity-20'}`}
             />
 
-            {/* Card Alignment Overlay (Exact 63:88 MTG Ratio) */}
+            {/* Card Alignment Overlay (Exact 63:88 MTG Ratio) — Tap anywhere on card to scan */}
             {cameraReady && (
-              <div className="pointer-events-none absolute inset-0 flex items-center justify-center p-4">
+              <div
+                onClick={() => !scanning && handleScanLiveFrame()}
+                className="absolute inset-0 flex items-center justify-center p-4 cursor-pointer"
+              >
                 <div
                   ref={cardFrameRef}
                   className={`relative h-[78%] max-h-[430px] aspect-[63/88] rounded-2xl border-2 transition-all duration-200 ${
@@ -910,19 +1038,27 @@ export const CardScannerModal: React.FC<CardScannerModalProps> = ({
                   <div className="absolute -bottom-0.5 -left-0.5 w-6 h-6 border-b-4 border-l-4 border-amber-400 rounded-bl-xl" />
                   <div className="absolute -bottom-0.5 -right-0.5 w-6 h-6 border-b-4 border-r-4 border-amber-400 rounded-br-xl" />
 
-                  {/* Highlighted Title Bar Guide */}
-                  <div className="absolute top-[4.5%] left-[5%] w-[76%] h-[11%] rounded-md border border-dashed border-amber-300/90 bg-amber-400/10 flex items-center justify-center">
+                  {/* Highlighted Generous Title Bar Guide */}
+                  <div className="absolute top-[2.5%] left-[3%] w-[85%] h-[19%] rounded-md border border-dashed border-amber-300/90 bg-amber-400/10 flex items-center justify-center">
                     <span className="text-[9px] font-black uppercase tracking-wider text-amber-200 drop-shadow">
-                      Card Name Zone
+                      Card Name Zone (Tap to Scan)
                     </span>
                   </div>
 
                   {/* Highlighted Bottom-Left Set / Collector # Guide */}
-                  <div className="absolute bottom-[2%] left-[3%] w-[46%] h-[9.5%] rounded-md border border-dashed border-sky-300/80 bg-sky-400/10 flex items-center justify-center">
+                  <div className="absolute bottom-[1.5%] left-[2%] w-[56%] h-[14%] rounded-md border border-dashed border-sky-300/80 bg-sky-400/10 flex items-center justify-center">
                     <span className="text-[8px] font-extrabold uppercase tracking-wider text-sky-200 drop-shadow">
                       Set / #
                     </span>
                   </div>
+
+                  {autoScanEnabled && autoScanHint && !scanning && (
+                    <div className="absolute top-1/2 -translate-y-1/2 inset-x-3 flex justify-center pointer-events-none">
+                      <span className="px-2.5 py-1 rounded-full bg-slate-950/80 border border-emerald-400/50 text-emerald-200 text-[10px] font-bold shadow">
+                        {autoScanHint}
+                      </span>
+                    </div>
+                  )}
 
                   {scanning && (
                     <div className="absolute inset-0 bg-amber-500/10 flex items-center justify-center rounded-2xl">
@@ -1098,9 +1234,16 @@ export const CardScannerModal: React.FC<CardScannerModalProps> = ({
                     <span>Match</span>
                   </button>
                 </div>
-                {ocrRawText && ocrRawText.toLowerCase() !== editableQuery.toLowerCase() && (
-                  <div className="text-[10px] text-slate-500 truncate">
-                    Raw OCR: &ldquo;{ocrRawText}&rdquo;
+                {lastTitleCropPreview && (
+                  <div className="flex items-center gap-2 pt-0.5">
+                    <img
+                      src={lastTitleCropPreview}
+                      alt="Title crop sent to OCR"
+                      className="h-8 max-w-[180px] object-contain rounded border border-slate-700 bg-black shrink-0"
+                    />
+                    <div className="text-[10px] text-slate-500 leading-tight truncate">
+                      {ocrRawText ? `OCR read: "${ocrRawText}"` : 'Camera title crop preview'}
+                    </div>
                   </div>
                 )}
               </form>

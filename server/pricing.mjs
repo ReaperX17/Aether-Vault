@@ -1174,27 +1174,57 @@ function levenshteinBounded(a, b, maxDist = 6) {
   return prev[n];
 }
 
-function computeTitleSimilarity(queryLower, targetLower) {
+function stripNamePunctuation(str = '') {
+  return String(str || '')
+    .toLowerCase()
+    .replace(/[',\-!.:"]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function computeTitleSimilarity(queryLower, targetLower, { strict = true } = {}) {
   if (!queryLower || !targetLower) return 0;
   if (queryLower === targetLower) return 1.0;
 
   const targetFront = targetLower.includes('//') ? targetLower.split('//')[0].trim() : targetLower;
   if (queryLower === targetFront) return 0.99;
 
-  let best = 0;
-  if (targetLower.startsWith(queryLower) || targetFront.startsWith(queryLower)) {
-    const ratio = queryLower.length / Math.max(1, targetFront.length);
-    best = Math.max(best, 0.78 + ratio * 0.18);
-  }
-  if (queryLower.length >= 4 && (targetLower.includes(queryLower) || queryLower.includes(targetFront))) {
-    const ratio = Math.min(queryLower.length, targetFront.length) / Math.max(queryLower.length, targetFront.length);
-    best = Math.max(best, 0.72 + ratio * 0.2);
+  const qNorm = stripNamePunctuation(queryLower);
+  const tNorm = stripNamePunctuation(targetFront);
+  if (!qNorm || !tNorm) return 0;
+  if (qNorm === tNorm) return 0.99;
+
+  // For very short OCR strings (<= 4 chars), strict camera mode requires exact match
+  // so keyboard keys / noise ("shft", "ctrl", "alt", "es", "fi") NEVER fuzzy-match short MTG cards ("Sift", "Opt", "Hex", "Fire")
+  if (strict && qNorm.length <= 4) {
+    return 0;
   }
 
-  // Word-token overlap
-  const qWords = queryLower.split(/[^a-z0-9']+/).filter(w => w.length >= 2);
-  const tWords = targetFront.split(/[^a-z0-9']+/).filter(w => w.length >= 2);
-  if (qWords.length > 0 && tWords.length > 0) {
+  let best = 0;
+  const minLen = Math.min(qNorm.length, tNorm.length);
+  const maxLen = Math.max(qNorm.length, tNorm.length);
+  const lenRatio = minLen / Math.max(1, maxLen);
+
+  // Prefix / substring matching: require substantial length coverage in strict mode
+  if (tNorm.startsWith(qNorm)) {
+    if (!strict) {
+      best = Math.max(best, 0.72 + lenRatio * 0.24);
+    } else if (qNorm.length >= 5 && lenRatio >= 0.68) {
+      best = Math.max(best, lenRatio * 0.94);
+    }
+  }
+  if (qNorm.length >= 5 && (tNorm.includes(qNorm) || qNorm.includes(tNorm))) {
+    if (!strict) {
+      best = Math.max(best, 0.64 + lenRatio * 0.24);
+    } else if (lenRatio >= 0.72) {
+      best = Math.max(best, lenRatio * 0.9);
+    }
+  }
+
+  // Word-token overlap (weighted by character coverage so single words like "Shift" don't match "Reality Shift")
+  const qWords = qNorm.split(/\s+/).filter(w => w.length >= 2);
+  const tWords = tNorm.split(/\s+/).filter(w => w.length >= 2);
+  if (qWords.length > 0 && tWords.length > 0 && (!strict || lenRatio >= 0.62)) {
     let matchedWeight = 0;
     for (const qw of qWords) {
       let wBest = 0;
@@ -1203,11 +1233,12 @@ function computeTitleSimilarity(queryLower, targetLower) {
           wBest = 1;
           break;
         }
-        if (tw.startsWith(qw) || qw.startsWith(tw)) {
+        if (!strict && (tw.startsWith(qw) || qw.startsWith(tw))) {
           wBest = Math.max(wBest, 0.8);
-        } else if (Math.abs(qw.length - tw.length) <= 2 && qw.length >= 3) {
-          const d = levenshteinBounded(qw, tw, 2);
-          if (d <= 2) {
+        } else if (Math.abs(qw.length - tw.length) <= 2 && qw.length >= 4 && tw.length >= 4) {
+          const maxWordDist = qw.length >= 7 ? 2 : 1;
+          const d = levenshteinBounded(qw, tw, maxWordDist);
+          if (d <= maxWordDist) {
             wBest = Math.max(wBest, 1 - d / Math.max(qw.length, tw.length));
           }
         }
@@ -1215,13 +1246,17 @@ function computeTitleSimilarity(queryLower, targetLower) {
       matchedWeight += wBest;
     }
     const tokenScore = matchedWeight / Math.max(qWords.length, tWords.length);
-    best = Math.max(best, tokenScore * 0.93);
+    const coverageScaled = strict ? tokenScore * (0.45 + 0.55 * lenRatio) : tokenScore;
+    best = Math.max(best, coverageScaled * 0.94);
   }
 
   // Whole-string Levenshtein similarity
-  const maxLen = Math.max(queryLower.length, targetFront.length);
-  const maxAllowed = Math.min(6, Math.max(2, Math.floor(maxLen * 0.42)));
-  const dist = levenshteinBounded(queryLower, targetFront, maxAllowed);
+  const maxAllowed = strict
+    ? qNorm.length <= 6
+      ? 1
+      : Math.min(4, Math.max(1, Math.floor(maxLen * 0.26)))
+    : Math.min(6, Math.max(2, Math.floor(maxLen * 0.42)));
+  const dist = levenshteinBounded(qNorm, tNorm, maxAllowed);
   if (dist <= maxAllowed) {
     best = Math.max(best, 1 - dist / Math.max(1, maxLen));
   }
@@ -1277,7 +1312,7 @@ async function tryGeminiVisionRead(imageBase64) {
             {
               parts: [
                 {
-                  text: 'Identify the Magic: The Gathering card in this photo. Return ONLY valid JSON with keys: {"name": string, "set_code": string, "collector_number": string}. Leave set_code or collector_number empty string if not legible.'
+                  text: 'Check if this image contains an actual physical Magic: The Gathering card (NOT a keyboard, desk mat, mouse pad, table, monitor, or other object). Return ONLY valid JSON: {"is_mtg_card": boolean, "name": string, "set_code": string, "collector_number": string}. If it is NOT a Magic: The Gathering card, set is_mtg_card to false and leave name empty.'
                 },
                 {
                   inline_data: {
@@ -1299,8 +1334,12 @@ async function tryGeminiVisionRead(imageBase64) {
     const json = await res.json();
     const txt = json?.candidates?.[0]?.content?.parts?.[0]?.text || '';
     const parsed = JSON.parse(txt);
+    if (parsed && parsed.is_mtg_card === false) {
+      return { isNotCard: true, name: '', set_code: '', collector_number: '' };
+    }
     if (parsed && typeof parsed.name === 'string' && parsed.name.trim()) {
       return {
+        isNotCard: false,
         name: parsed.name.trim(),
         set_code: String(parsed.set_code || '').trim().toLowerCase(),
         collector_number: String(parsed.collector_number || '').trim()
@@ -1319,9 +1358,50 @@ const TYPE_LINE_NOISE = new Set([
   'tribal instant', 'tribal sorcery', 'kindred instant', 'kindred sorcery', 'battle'
 ]);
 
+// Standalone keyboard / desk / hardware tokens that must NEVER be treated as an MTG card name
+const NON_CARD_NOISE_LINES = new Set([
+  'esc', 'escape', 'tab', 'caps', 'caps lock', 'capslock', 'shift', 'ctrl', 'control',
+  'alt', 'fn', 'win', 'cmd', 'command', 'option', 'enter', 'return', 'backspace',
+  'space', 'spacebar', 'del', 'delete', 'ins', 'insert', 'home', 'end', 'pgup', 'pgdn',
+  'page up', 'page down', 'prtsc', 'prt sc', 'print screen', 'scrlk', 'scroll lock',
+  'pause', 'break', 'num', 'num lock', 'numlock', 'menu', 'clear', 'lock', 'scroll',
+  'f1', 'f2', 'f3', 'f4', 'f5', 'f6', 'f7', 'f8', 'f9', 'f10', 'f11', 'f12',
+  'qwerty', 'qwert', 'asdf', 'asdfg', 'zxcv', 'zxcvb',
+  'logitech', 'corsair', 'razer', 'steelseries', 'hyperx', 'keychron', 'glorious',
+  'asus', 'rog', 'dell', 'lenovo', 'apple', 'microsoft', 'windows', 'nvidia', 'amd',
+  'intel', 'gaming', 'rgb', 'usb', 'hdmi', 'wifi', 'bluetooth', 'ultra pro', 'dragon shield'
+]);
+
+function isKeyboardOrGarbageLine(cleaned) {
+  const low = cleaned.toLowerCase().trim();
+  if (!low) return true;
+  if (NON_CARD_NOISE_LINES.has(low)) return true;
+
+  // Reject pure numbers / symbols (e.g. "12345", "1 2 3 4")
+  const alphaCount = (low.match(/[a-z]/g) || []).length;
+  if (alphaCount < 3) return true;
+
+  // Reject keyboard rows: mostly 1-2 char isolated tokens like "Q W E R T Y", "F1 F2 F3", "A S D F"
+  const tokens = low.split(/\s+/).filter(Boolean);
+  if (tokens.length >= 2) {
+    const shortOrKeyTokens = tokens.filter(
+      t => t.length <= 2 || /^f\d{1,2}$/.test(t) || /^\d+$/.test(t) || NON_CARD_NOISE_LINES.has(t)
+    );
+    if (shortOrKeyTokens.length / tokens.length >= 0.65) return true;
+  }
+
+  // Reject lines containing multiple digits mixed into non-card text (keyboards, serial numbers, product codes)
+  const digitCount = (low.match(/\d/g) || []).length;
+  if (digitCount >= 3 && digitCount / Math.max(1, alphaCount + digitCount) >= 0.35) return true;
+
+  return false;
+}
+
 /**
  * Match a scanned MTG card using OCR title text, multiple candidate lines, bottom-left collector info,
  * and optional Gemini Vision boost.
+ * Enforces strict non-card rejection for live camera scans so keyboards, desk mats, and random objects
+ * return an error instead of bogus card suggestions.
  */
 export async function matchCardFromOcr({
   rawTitle = '',
@@ -1329,8 +1409,20 @@ export async function matchCardFromOcr({
   rawCollector = '',
   setCode: explicitSetCode = '',
   collectorNumber: explicitCollectorNumber = '',
-  imageBase64 = ''
+  imageBase64 = '',
+  sensitivity = 'strict',
+  ocrConfidence = null,
+  isManualQuery = false
 } = {}) {
+  const strictMode = !isManualQuery;
+  const minSimilarity = isManualQuery
+    ? 0.42
+    : sensitivity === 'strict'
+      ? 0.80
+      : sensitivity === 'normal'
+        ? 0.74
+        : 0.68;
+
   // Collect all plausible candidate title lines (from multi-pass OCR or single string)
   const rawLinePool = [
     ...(Array.isArray(rawLines) ? rawLines : []),
@@ -1341,20 +1433,35 @@ export async function matchCardFromOcr({
   for (const rl of rawLinePool) {
     const cleaned = cleanOcrTitle(rl);
     const low = cleaned.toLowerCase();
-    if (cleaned.length < 2) continue;
+    if (cleaned.length < (isManualQuery ? 2 : 3)) continue;
     if (TYPE_LINE_NOISE.has(low)) continue;
+    if (strictMode && isKeyboardOrGarbageLine(cleaned)) continue;
     if (seenCleaned.has(low)) continue;
     seenCleaned.add(low);
     candidateTitles.push(cleaned);
   }
 
-  let cleanedTitle = candidateTitles[0] || cleanOcrTitle(rawTitle);
+  let cleanedTitle = candidateTitles[0] || (isManualQuery ? cleanOcrTitle(rawTitle) : '');
   let { setCode, collectorNumber } = parseCollectorText(rawCollector, explicitSetCode, explicitCollectorNumber);
-  let matchSource = 'local_fuzzy';
+  let matchSource = isManualQuery ? 'manual_search' : 'local_fuzzy';
 
   // Optional Gemini Vision boost if server has GEMINI_API_KEY configured and photo was supplied
-  if (imageBase64 && process.env.GEMINI_API_KEY) {
+  if (imageBase64 && process.env.GEMINI_API_KEY && !isManualQuery) {
     const vision = await tryGeminiVisionRead(imageBase64);
+    if (vision?.isNotCard) {
+      return {
+        bestMatch: null,
+        candidates: [],
+        cleanedTitle: '',
+        detectedSetCode: '',
+        detectedCollectorNumber: '',
+        confidence: 0,
+        matchSource: 'rejected_not_card',
+        rejected: true,
+        error: 'Not a Magic card — place an MTG card inside the scanning frame.',
+        visionEnabled: true
+      };
+    }
     if (vision?.name) {
       cleanedTitle = vision.name;
       if (!seenCleaned.has(vision.name.toLowerCase())) {
@@ -1366,10 +1473,51 @@ export async function matchCardFromOcr({
     }
   }
 
+  // If live camera scan produced no valid card-like title lines (e.g., desk mat, blank table, keyboard keys), reject immediately!
+  if (strictMode && candidateTitles.length === 0) {
+    return {
+      bestMatch: null,
+      candidates: [],
+      cleanedTitle: '',
+      detectedSetCode: '',
+      detectedCollectorNumber: '',
+      confidence: 0,
+      matchSource: 'rejected_not_card',
+      rejected: true,
+      error: 'No Magic card detected — place a card inside the frame (non-card object ignored).',
+      visionEnabled: Boolean(process.env.GEMINI_API_KEY)
+    };
+  }
+
+  // Reject very low OCR confidence noise on camera scans (unless Gemini Vision identified it)
+  if (
+    strictMode &&
+    matchSource !== 'gemini_vision' &&
+    typeof ocrConfidence === 'number' &&
+    ocrConfidence > 0
+  ) {
+    const minOcr = sensitivity === 'strict' ? 50 : sensitivity === 'normal' ? 40 : 32;
+    if (ocrConfidence < minOcr) {
+      return {
+        bestMatch: null,
+        candidates: [],
+        cleanedTitle: '',
+        detectedSetCode: '',
+        detectedCollectorNumber: '',
+        confidence: 0,
+        matchSource: 'rejected_low_ocr',
+        rejected: true,
+        error: 'No readable Magic card detected — hold a card steady and clear inside the frame.',
+        visionEnabled: Boolean(process.env.GEMINI_API_KEY)
+      };
+    }
+  }
+
   const candidates = [];
   const seenIds = new Set();
   const pushCandidate = (card, score) => {
     if (!card || !card.scryfall_id) return;
+    if (score < minSimilarity) return;
     if (seenIds.has(card.scryfall_id)) {
       const existing = candidates.find(x => x.card.scryfall_id === card.scryfall_id);
       if (existing && score > existing.score) existing.score = score;
@@ -1379,20 +1527,21 @@ export async function matchCardFromOcr({
     candidates.push({ card, score });
   };
 
-  // Stage 1: Direct exact printing hit if both Set Code and Collector # were recognized
-  if (setCode && collectorNumber) {
+  // Stage 1: Direct exact printing hit ONLY when corroborated by the card title (prevents keyboard "CMD 1" / "CON 1" false hits!)
+  if (setCode && collectorNumber && (candidateTitles.length > 0 || isManualQuery)) {
     const exactPrint = await lookupExactPrinting(setCode, collectorNumber);
     if (exactPrint) {
       const bestLineSim =
         candidateTitles.length > 0
           ? Math.max(
               ...candidateTitles.map(t =>
-                computeTitleSimilarity(t.toLowerCase(), String(exactPrint.name || '').toLowerCase())
+                computeTitleSimilarity(t.toLowerCase(), String(exactPrint.name || '').toLowerCase(), {
+                  strict: strictMode
+                })
               )
             )
-          : 0.9;
-      // Trust exact set+collector hit if no title was read OR any OCR line resembles the card name
-      if (candidateTitles.length === 0 || bestLineSim >= 0.30 || matchSource === 'gemini_vision') {
+          : 0;
+      if (bestLineSim >= (strictMode ? 0.65 : 0.35) || matchSource === 'gemini_vision') {
         pushCandidate(exactPrint, 0.99);
         cleanedTitle = exactPrint.name;
         matchSource = matchSource === 'gemini_vision' ? 'gemini_vision_exact' : 'collector_exact';
@@ -1400,25 +1549,28 @@ export async function matchCardFromOcr({
     }
   }
 
-  // Stage 2: Fast in-memory fuzzy match across ALL candidate OCR lines against 13k+ local catalog (<5ms)
-  const queriesToTest = candidateTitles.slice(0, 6);
+  // Stage 2: Fast in-memory fuzzy match across candidate OCR lines against local catalog (<5ms)
+  const queriesToTest = candidateTitles.slice(0, isManualQuery ? 4 : 3);
   if (queriesToTest.length > 0) {
     const catalog = ensureLocalCatalogLoaded();
     const bestByCardId = new Map();
 
     for (let li = 0; li < queriesToTest.length; li++) {
       const qLower = queriesToTest[li].toLowerCase();
-      if (qLower.length < 2) continue;
-      // Earlier lines (closer to top of card) get a tiny priority tie-breaker
-      const lineBias = li === 0 ? 0.02 : 0;
+      if (qLower.length < (isManualQuery ? 2 : 3)) continue;
+      const lineBias = li === 0 ? 0.015 : 0;
       for (const entry of catalog) {
-        const sim = computeTitleSimilarity(qLower, entry.lowerName);
-        if (sim >= 0.42) {
-          const setBonus = setCode && String(entry.card.set_code || '').toLowerCase() === setCode ? 0.06 : 0;
+        const sim = computeTitleSimilarity(qLower, entry.lowerName, { strict: strictMode });
+        if (sim >= minSimilarity) {
+          const setBonus = setCode && String(entry.card.set_code || '').toLowerCase() === setCode ? 0.04 : 0;
           const total = Math.min(0.98, sim + setBonus + lineBias);
           const prev = bestByCardId.get(entry.card.scryfall_id);
           if (!prev || total > prev.score) {
-            bestByCardId.set(entry.card.scryfall_id, { card: entry.card, score: total, matchedQuery: queriesToTest[li] });
+            bestByCardId.set(entry.card.scryfall_id, {
+              card: entry.card,
+              score: total,
+              matchedQuery: queriesToTest[li]
+            });
           }
         }
       }
@@ -1433,10 +1585,10 @@ export async function matchCardFromOcr({
     }
   }
 
-  // Stage 3: Live Scryfall fuzzy lookup on the best candidate line(s) if confidence < 88% or set code needs exact print
+  // Stage 3: Live Scryfall lookup on top candidate line(s) — NEVER inflate similarity with artificial floors!
   const topScoreSoFar = candidates.length > 0 ? candidates[0].score : 0;
-  const fuzzyQueries = queriesToTest.filter(q => q.length >= 3).slice(0, 2);
-  if (fuzzyQueries.length > 0 && (topScoreSoFar < 0.88 || (setCode && matchSource !== 'collector_exact'))) {
+  const fuzzyQueries = queriesToTest.filter(q => q.length >= (isManualQuery ? 3 : 4)).slice(0, 2);
+  if (fuzzyQueries.length > 0 && (topScoreSoFar < 0.90 || (setCode && matchSource !== 'collector_exact'))) {
     for (const fq of fuzzyQueries) {
       const fqLower = fq.toLowerCase();
       const fuzzyParams = new URLSearchParams({ fuzzy: fq });
@@ -1452,11 +1604,14 @@ export async function matchCardFromOcr({
         const raw = await fuzzyRes.json().catch(() => null);
         if (raw && raw.id) {
           const norm = normalizeScryfallCard(raw);
-          batchUpsertCardsDeferred([norm]);
-          const sim = Math.max(0.89, computeTitleSimilarity(fqLower, norm.name.toLowerCase()));
-          pushCandidate(norm, setCode && norm.set_code.toLowerCase() === setCode ? 0.97 : sim);
-          if (matchSource === 'local_fuzzy') matchSource = 'scryfall_fuzzy';
-          break;
+          const realSim = computeTitleSimilarity(fqLower, norm.name.toLowerCase(), { strict: strictMode });
+          if (realSim >= minSimilarity) {
+            batchUpsertCardsDeferred([norm]);
+            const boosted = setCode && norm.set_code.toLowerCase() === setCode ? Math.min(0.98, realSim + 0.04) : realSim;
+            pushCandidate(norm, boosted);
+            if (matchSource === 'local_fuzzy') matchSource = 'scryfall_fuzzy';
+            break;
+          }
         }
       } else if (setCode) {
         // Retry without set restriction in case OCR misread the set code
@@ -1470,24 +1625,28 @@ export async function matchCardFromOcr({
           const raw = await retryRes.json().catch(() => null);
           if (raw && raw.id) {
             const norm = normalizeScryfallCard(raw);
-            batchUpsertCardsDeferred([norm]);
-            const sim = Math.max(0.87, computeTitleSimilarity(fqLower, norm.name.toLowerCase()));
-            pushCandidate(norm, sim);
-            if (matchSource === 'local_fuzzy') matchSource = 'scryfall_fuzzy';
-            break;
+            const realSim = computeTitleSimilarity(fqLower, norm.name.toLowerCase(), { strict: strictMode });
+            if (realSim >= minSimilarity) {
+              batchUpsertCardsDeferred([norm]);
+              pushCandidate(norm, realSim);
+              if (matchSource === 'local_fuzzy') matchSource = 'scryfall_fuzzy';
+              break;
+            }
           }
         }
       }
     }
 
-    // If still sparse candidates, run a live Scryfall search for the cleaned title
-    if (candidates.length < 3 && cleanedTitle.length >= 3) {
+    // Live Scryfall search fallback only for manual user queries OR high-similarity matches
+    if (candidates.length < 3 && cleanedTitle.length >= (isManualQuery ? 3 : 5)) {
       const live = await searchScryfallCards(cleanedTitle, 1, 6, { localOnly: false }).catch(() => null);
       if (live && Array.isArray(live.data)) {
         const qLower = cleanedTitle.toLowerCase();
         for (const c of live.data) {
-          const sim = computeTitleSimilarity(qLower, String(c.name || '').toLowerCase());
-          pushCandidate(c, Math.max(0.55, sim));
+          const realSim = computeTitleSimilarity(qLower, String(c.name || '').toLowerCase(), { strict: strictMode });
+          if (realSim >= minSimilarity) {
+            pushCandidate(c, realSim);
+          }
         }
       }
     }
@@ -1510,14 +1669,33 @@ export async function matchCardFromOcr({
   const finalList = candidates.slice(0, 6).map(x => x.card);
   const confidence = candidates.length > 0 ? Math.round(candidates[0].score * 100) : 0;
 
+  if (finalList.length === 0) {
+    return {
+      bestMatch: null,
+      candidates: [],
+      cleanedTitle: isManualQuery ? cleanedTitle : '',
+      detectedSetCode: '',
+      detectedCollectorNumber: '',
+      confidence: 0,
+      matchSource: 'rejected_not_card',
+      rejected: true,
+      error: isManualQuery
+        ? `No Magic card found matching "${cleanedTitle || rawTitle}".`
+        : 'Not a Magic card — place an MTG card clearly inside the frame.',
+      visionEnabled: Boolean(process.env.GEMINI_API_KEY)
+    };
+  }
+
   return {
-    bestMatch: finalList[0] || null,
+    bestMatch: finalList[0],
     candidates: finalList,
     cleanedTitle,
     detectedSetCode: setCode ? setCode.toUpperCase() : '',
     detectedCollectorNumber: collectorNumber || '',
     confidence,
     matchSource,
+    rejected: false,
+    error: null,
     visionEnabled: Boolean(process.env.GEMINI_API_KEY)
   };
 }

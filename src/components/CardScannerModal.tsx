@@ -63,7 +63,198 @@ interface OcrMatchResponse {
   detectedCollectorNumber: string;
   confidence: number;
   matchSource: string;
+  rejected?: boolean;
+  error?: string | null;
   visionEnabled?: boolean;
+}
+
+const KEYBOARD_NOISE_TOKENS = new Set([
+  'esc', 'escape', 'tab', 'caps', 'capslock', 'shift', 'ctrl', 'control',
+  'alt', 'fn', 'win', 'cmd', 'command', 'option', 'enter', 'return', 'backspace',
+  'space', 'spacebar', 'del', 'delete', 'ins', 'insert', 'home', 'end', 'pgup', 'pgdn',
+  'prtsc', 'scrlk', 'pause', 'break', 'num', 'numlock', 'menu', 'scroll', 'lock',
+  'f1', 'f2', 'f3', 'f4', 'f5', 'f6', 'f7', 'f8', 'f9', 'f10', 'f11', 'f12',
+  'qwerty', 'qwert', 'asdf', 'asdfg', 'zxcv', 'logitech', 'corsair', 'razer',
+  'steelseries', 'hyperx', 'keychron', 'glorious', 'asus', 'rog', 'dell', 'lenovo',
+  'nvidia', 'intel', 'gaming', 'rgb', 'usb', 'hdmi', 'wifi'
+]);
+
+/**
+ * Fast pre-OCR visual sanity check on the aligned 63:88 card box.
+ * Immediately rejects blank/uniform desk mats, covered lenses, blown-out glare,
+ * and surfaces with no readable title-band contrast before OCR runs.
+ */
+function analyzeFrameForCardPresence(
+  source: HTMLVideoElement | HTMLImageElement,
+  cardBox: { x: number; y: number; w: number; h: number }
+): { ok: boolean; reason?: string } {
+  const w = 126;
+  const h = 176;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) return { ok: true };
+
+  ctx.drawImage(source, cardBox.x, cardBox.y, cardBox.w, cardBox.h, 0, 0, w, h);
+  const data = ctx.getImageData(0, 0, w, h).data;
+  const total = w * h;
+  const lum = new Uint8Array(total);
+  const hist = new Uint32Array(256);
+
+  let sum = 0;
+  for (let i = 0, p = 0; i < data.length; i += 4, p++) {
+    const g = Math.round(0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2]);
+    lum[p] = g;
+    hist[g]++;
+    sum += g;
+  }
+  const mean = sum / total;
+
+  let varSum = 0;
+  for (let p = 0; p < total; p++) {
+    const d = lum[p] - mean;
+    varSum += d * d;
+  }
+  const stdDev = Math.sqrt(varSum / total);
+
+  let p05 = 0;
+  let p95 = 255;
+  let acc = 0;
+  for (let v = 0; v < 256; v++) {
+    acc += hist[v];
+    if (acc >= total * 0.05 && p05 === 0) p05 = v;
+    if (acc >= total * 0.95) {
+      p95 = v;
+      break;
+    }
+  }
+  const dynamicRange = p95 - p05;
+
+  if (mean < 14) {
+    return { ok: false, reason: 'Frame is too dark — no Magic card detected. Improve lighting or hold a card inside the frame.' };
+  }
+  if (mean > 246) {
+    return { ok: false, reason: 'Too much glare — no Magic card detected. Tilt the card slightly away from light.' };
+  }
+  if (stdDev < 16 || dynamicRange < 46) {
+    return { ok: false, reason: 'Not a Magic card — surface looks blank or flat (desk/mat). Place a card inside the frame.' };
+  }
+
+  // Check the top title band (y: 2%..22%, x: 4%..88%) for actual letter-stroke contrast transitions
+  const x0 = Math.floor(w * 0.04);
+  const x1 = Math.floor(w * 0.88);
+  const y0 = Math.floor(h * 0.02);
+  const y1 = Math.floor(h * 0.22);
+
+  let tCount = 0;
+  let tSum = 0;
+  let tMin = 255;
+  let tMax = 0;
+  let strongEdges = 0;
+  for (let y = y0; y < y1; y++) {
+    const rowOff = y * w;
+    for (let x = x0; x < x1; x++) {
+      const v = lum[rowOff + x];
+      tCount++;
+      tSum += v;
+      if (v < tMin) tMin = v;
+      if (v > tMax) tMax = v;
+      if (x > x0 && Math.abs(v - lum[rowOff + x - 1]) >= 18) {
+        strongEdges++;
+      }
+    }
+  }
+  const tMean = tSum / Math.max(1, tCount);
+  let tVarSum = 0;
+  for (let y = y0; y < y1; y++) {
+    const rowOff = y * w;
+    for (let x = x0; x < x1; x++) {
+      const d = lum[rowOff + x] - tMean;
+      tVarSum += d * d;
+    }
+  }
+  const tStdDev = Math.sqrt(tVarSum / Math.max(1, tCount));
+  const tRange = tMax - tMin;
+  const edgeRatio = strongEdges / Math.max(1, tCount);
+
+  if (tStdDev < 10 || tRange < 30 || edgeRatio < 0.012) {
+    return {
+      ok: false,
+      reason: 'No card title detected — align a Magic card so its name sits inside the amber Card Name zone.'
+    };
+  }
+
+  return { ok: true };
+}
+
+function isLikelyKeyboardOrNoiseLine(rawLine: string): boolean {
+  const trimmed = rawLine.trim();
+  if (!trimmed) return true;
+  const nonSpace = trimmed.replace(/\s+/g, '');
+  if (nonSpace.length < 3) return true;
+  const cleanChars = (trimmed.match(/[A-Za-z0-9',\-\s]/g) || []).length;
+  const cleanRatio = cleanChars / Math.max(1, trimmed.length);
+  if (cleanRatio < 0.68) return true;
+
+  const alphaCount = (trimmed.match(/[A-Za-z]/g) || []).length;
+  if (alphaCount < 3) return true;
+
+  const low = trimmed.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!low || KEYBOARD_NOISE_TOKENS.has(low)) return true;
+
+  // Reject keyboard key rows like "Q W E R T Y" or "F1 F2 F3 F4"
+  const tokens = low.split(' ').filter(Boolean);
+  if (tokens.length >= 2) {
+    const keyLike = tokens.filter(
+      t => t.length <= 2 || /^f\d{1,2}$/.test(t) || /^\d+$/.test(t) || KEYBOARD_NOISE_TOKENS.has(t)
+    );
+    if (keyLike.length / tokens.length >= 0.65) return true;
+  }
+
+  return false;
+}
+
+function extractScoredOcrLines(
+  ocrData: any,
+  minLineConf: number
+): { lines: string[]; bestConfidence: number } {
+  const results: Array<{ text: string; conf: number }> = [];
+  const overallConf = typeof ocrData?.confidence === 'number' ? ocrData.confidence : 0;
+
+  // Prefer structured Tesseract.js v7 blocks -> paragraphs -> lines for accurate per-line confidence
+  if (Array.isArray(ocrData?.blocks) && ocrData.blocks.length > 0) {
+    for (const block of ocrData.blocks) {
+      const paragraphs = Array.isArray(block?.paragraphs) ? block.paragraphs : [];
+      for (const para of paragraphs) {
+        const lines = Array.isArray(para?.lines) ? para.lines : [];
+        for (const line of lines) {
+          const text = String(line?.text || '').trim();
+          const conf = typeof line?.confidence === 'number' ? line.confidence : overallConf;
+          if (!text || conf < minLineConf) continue;
+          if (isLikelyKeyboardOrNoiseLine(text)) continue;
+          results.push({ text, conf });
+        }
+      }
+    }
+  }
+
+  // Fallback to raw text split if blocks were not populated
+  if (results.length === 0 && ocrData?.text && overallConf >= minLineConf) {
+    for (const line of extractCleanLines(ocrData.text)) {
+      if (!isLikelyKeyboardOrNoiseLine(line)) {
+        results.push({ text: line, conf: overallConf });
+      }
+    }
+  }
+
+  const deduped: string[] = [];
+  let bestConfidence = 0;
+  for (const r of results) {
+    if (r.conf > bestConfidence) bestConfidence = Math.round(r.conf);
+    if (!deduped.includes(r.text)) deduped.push(r.text);
+  }
+  return { lines: deduped, bestConfidence };
 }
 
 /**
@@ -239,7 +430,7 @@ export const CardScannerModal: React.FC<CardScannerModalProps> = ({
   const [torchOn, setTorchOn] = useState(false);
   const [autoScanEnabled, setAutoScanEnabled] = useState(true);
   const [autoAddEnabled, setAutoAddEnabled] = useState(false);
-  const [sensitivity, setSensitivity] = useState<'high' | 'normal' | 'strict'>('high');
+  const [sensitivity, setSensitivity] = useState<'high' | 'normal' | 'strict'>('strict');
   const [autoScanHint, setAutoScanHint] = useState<string>('');
 
   // OCR & scanning state
@@ -248,6 +439,8 @@ export const CardScannerModal: React.FC<CardScannerModalProps> = ({
   const [ocrProgressPct, setOcrProgressPct] = useState<number>(0);
   const [scanning, setScanning] = useState(false);
   const [scanPulse, setScanPulse] = useState(false);
+  const [scanErrorPulse, setScanErrorPulse] = useState(false);
+  const [scanErrorToast, setScanErrorToast] = useState<string | null>(null);
   const [lastPreviewThumb, setLastPreviewThumb] = useState<string | null>(null);
   const [lastTitleCropPreview, setLastTitleCropPreview] = useState<string | null>(null);
   const [ocrRawText, setOcrRawText] = useState('');
@@ -548,10 +741,21 @@ export const CardScannerModal: React.FC<CardScannerModalProps> = ({
   };
 
   const showScanBanner = useCallback((msg: string) => {
+    setScanErrorToast(null);
     setJustAddedToast(msg);
     setTimeout(() => {
       setJustAddedToast(prev => (prev === msg ? null : prev));
     }, 2800);
+  }, []);
+
+  const showScanErrorBanner = useCallback((msg: string) => {
+    setJustAddedToast(null);
+    setScanErrorToast(msg);
+    setScanErrorPulse(true);
+    setTimeout(() => setScanErrorPulse(false), 550);
+    setTimeout(() => {
+      setScanErrorToast(prev => (prev === msg ? null : prev));
+    }, 3200);
   }, []);
 
   // Push a scanned card into the temporary verification sliding bar (when Auto-Add is OFF)
@@ -675,7 +879,7 @@ export const CardScannerModal: React.FC<CardScannerModalProps> = ({
     });
   }, []);
 
-  // Run OCR + backend fuzzy match on a cropped card region from either live video or an uploaded image
+  // Run OCR + backend strict card validation on a cropped card region from either live video or an uploaded image
   const processCardRegion = useCallback(
     async (
       source: HTMLVideoElement | HTMLImageElement,
@@ -688,9 +892,10 @@ export const CardScannerModal: React.FC<CardScannerModalProps> = ({
       setScanPulse(true);
       setTimeout(() => setScanPulse(false), 320);
       setScanMessage(null);
+      setScanErrorToast(null);
 
       try {
-        // Save a quick thumbnail of the scanned card for user feedback
+        // Save a quick thumbnail of the scanned frame for visual feedback
         const thumbCanvas = document.createElement('canvas');
         thumbCanvas.width = 252;
         thumbCanvas.height = 352;
@@ -702,7 +907,20 @@ export const CardScannerModal: React.FC<CardScannerModalProps> = ({
           setLastPreviewThumb(cardJpegB64);
         }
 
-        // Crop 1: Generous Title Bar (y: 2%..22%, x: 3%..88% — tolerates cards held slightly smaller/lower/tilted)
+        // Step 1: Fast pre-OCR visual presence gate — rejects desk mats, blank tables, glare, and dark frames immediately
+        const visualCheck = analyzeFrameForCardPresence(source, cardBox);
+        if (!visualCheck.ok) {
+          const reason = visualCheck.reason || 'Not a Magic card — place an MTG card inside the frame.';
+          setMatchedCard(null);
+          setCandidates([]);
+          setMatchConfidence(0);
+          setOcrRawText('');
+          setScanMessage(reason);
+          showScanErrorBanner(reason);
+          return;
+        }
+
+        // Crop 1: Generous Title Bar (y: 2%..22%, x: 3%..88%)
         const titleCrop1 = preprocessCanvasForOcr(
           source,
           cardBox.x + cardBox.w * 0.03,
@@ -714,7 +932,7 @@ export const CardScannerModal: React.FC<CardScannerModalProps> = ({
         );
         setLastTitleCropPreview(titleCrop1.canvas.toDataURL('image/jpeg', 0.78));
 
-        // Crop 2: Bottom-left Collector Info (set code + collector number, auto-inverts white-on-black border!)
+        // Crop 2: Bottom-left Collector Info (set code + collector number, auto-inverts white-on-black border)
         const collectorCrop = preprocessCanvasForOcr(
           source,
           cardBox.x + cardBox.w * 0.01,
@@ -725,11 +943,13 @@ export const CardScannerModal: React.FC<CardScannerModalProps> = ({
           'auto'
         );
 
+        const minOcrLineConf = sensitivity === 'strict' ? 52 : sensitivity === 'normal' ? 42 : 34;
         const collectedLines: string[] = [];
+        let bestOcrConfidence = 0;
         let rawCollector = '';
         let ocrFailedMessage = '';
 
-        const runMatchApi = async (lines: string[], collectorTxt: string) => {
+        const runMatchApi = async (lines: string[], collectorTxt: string, ocrConf: number) => {
           const res = await fetch('/api/scryfall/ocr-match', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -737,7 +957,10 @@ export const CardScannerModal: React.FC<CardScannerModalProps> = ({
               rawTitle: lines[0] || '',
               rawLines: lines,
               rawCollector: collectorTxt,
-              imageBase64: cardJpegB64
+              imageBase64: cardJpegB64,
+              sensitivity,
+              ocrConfidence: ocrConf,
+              isManualQuery: false
             })
           });
           if (!res.ok) throw new Error(`Match failed (HTTP ${res.status})`);
@@ -753,14 +976,16 @@ export const CardScannerModal: React.FC<CardScannerModalProps> = ({
 
         if (worker) {
           try {
-            // Pass 1: Standard dark-on-light title band using PSM 6 (SINGLE_BLOCK — far more resilient than PSM 7)
+            // Pass 1: Standard dark-on-light title band using PSM 6 (SINGLE_BLOCK) with structured line confidences
             await worker.setParameters({ tessedit_pageseg_mode: '6' as any });
-            const titleRes = await worker.recognize(titleCrop1.canvas);
-            for (const line of extractCleanLines(titleRes?.data?.text || '')) {
+            const titleRes = await worker.recognize(titleCrop1.canvas, {}, { blocks: true });
+            const pass1 = extractScoredOcrLines(titleRes?.data, minOcrLineConf);
+            if (pass1.bestConfidence > bestOcrConfidence) bestOcrConfidence = pass1.bestConfidence;
+            for (const line of pass1.lines) {
               if (!collectedLines.includes(line)) collectedLines.push(line);
             }
 
-            // Pass 1b: If the title band is dark (full-art / Secret Lair / black border glare) or read nothing, try inverted polarity
+            // Pass 1b: If the title band is dark (full-art / Secret Lair / black border) or yielded no clean lines, try inverted polarity
             if (collectedLines.length === 0 || titleCrop1.avgLum < 120) {
               const titleCropInv = preprocessCanvasForOcr(
                 source,
@@ -771,47 +996,68 @@ export const CardScannerModal: React.FC<CardScannerModalProps> = ({
                 840,
                 'invert'
               );
-              const invRes = await worker.recognize(titleCropInv.canvas);
-              for (const line of extractCleanLines(invRes?.data?.text || '')) {
+              const invRes = await worker.recognize(titleCropInv.canvas, {}, { blocks: true });
+              const passInv = extractScoredOcrLines(invRes?.data, minOcrLineConf);
+              if (passInv.bestConfidence > bestOcrConfidence) bestOcrConfidence = passInv.bestConfidence;
+              for (const line of passInv.lines) {
                 if (!collectedLines.includes(line)) collectedLines.push(line);
               }
             }
 
-            // Pass 1c: Bottom-left collector line with SPARSE_TEXT (PSM 11)
-            await worker.setParameters({ tessedit_pageseg_mode: '11' as any });
-            const colRes = await worker.recognize(collectorCrop.canvas);
-            rawCollector = (colRes?.data?.text || '').trim();
+            // Only read bottom-left collector info if we actually read a valid card-like title
+            if (collectedLines.length > 0) {
+              await worker.setParameters({ tessedit_pageseg_mode: '11' as any });
+              const colRes = await worker.recognize(collectorCrop.canvas);
+              rawCollector = (colRes?.data?.text || '').trim();
+            }
           } catch (ocrErr: any) {
             ocrFailedMessage = ocrErr?.message || 'OCR read error';
           }
         }
 
-        let data = await runMatchApi(collectedLines, rawCollector);
+        // If local OCR found zero clean card-like title lines (e.g. desk mat, keyboard keys, non-card object), reject with a clear error!
+        if (collectedLines.length === 0 && !ocrFailedMessage) {
+          setMatchedCard(null);
+          setCandidates([]);
+          setMatchConfidence(0);
+          setOcrRawText('');
+          const errMsg = 'Not a Magic card — no valid card title detected inside the frame.';
+          setScanMessage(errMsg);
+          showScanErrorBanner(errMsg);
+          return;
+        }
 
-        // Pass 2 (Deep Fallback): If Pass 1 didn't lock cleanly (< 74% confidence), scan the wider top 42% with SPARSE_TEXT
-        if (worker && (!data.bestMatch || (data.confidence || 0) < 74)) {
+        let data = await runMatchApi(collectedLines, rawCollector, bestOcrConfidence);
+
+        // Pass 2 (Title-Zone Fallback only, never scanning half the frame): if Pass 1 was slightly misaligned, retry a slightly taller title crop (1%..27%)
+        if (
+          worker &&
+          sensitivity !== 'strict' &&
+          (!data.bestMatch || (data.confidence || 0) < 82)
+        ) {
           try {
-            const wideTopCrop = preprocessCanvasForOcr(
+            const altTitleCrop = preprocessCanvasForOcr(
               source,
               cardBox.x + cardBox.w * 0.02,
               cardBox.y + cardBox.h * 0.01,
-              cardBox.w * 0.94,
-              cardBox.h * 0.42,
-              900,
+              cardBox.w * 0.90,
+              cardBox.h * 0.26,
+              880,
               'normal'
             );
-            await worker.setParameters({ tessedit_pageseg_mode: '11' as any });
-            const wideRes = await worker.recognize(wideTopCrop.canvas);
-            const extraLines = extractCleanLines(wideRes?.data?.text || '');
+            await worker.setParameters({ tessedit_pageseg_mode: '6' as any });
+            const altRes = await worker.recognize(altTitleCrop.canvas, {}, { blocks: true });
+            const passAlt = extractScoredOcrLines(altRes?.data, minOcrLineConf);
+            if (passAlt.bestConfidence > bestOcrConfidence) bestOcrConfidence = passAlt.bestConfidence;
             let addedNew = false;
-            for (const line of extraLines) {
+            for (const line of passAlt.lines) {
               if (!collectedLines.includes(line)) {
                 collectedLines.push(line);
                 addedNew = true;
               }
             }
             if (addedNew) {
-              const retryData = await runMatchApi(collectedLines, rawCollector);
+              const retryData = await runMatchApi(collectedLines, rawCollector, bestOcrConfidence);
               if (retryData.bestMatch && (retryData.confidence || 0) >= (data.confidence || 0)) {
                 data = retryData;
               }
@@ -821,64 +1067,75 @@ export const CardScannerModal: React.FC<CardScannerModalProps> = ({
           }
         }
 
+        const minAcceptConfidence = sensitivity === 'strict' ? 80 : sensitivity === 'normal' ? 74 : 68;
+        const isAcceptedMatch = Boolean(
+          data.bestMatch && !data.rejected && (data.confidence || 0) >= minAcceptConfidence
+        );
+
         const rawTitleSummary = collectedLines.slice(0, 2).join(' | ');
         setOcrRawText(rawTitleSummary);
-        setEditableQuery(data.cleanedTitle || collectedLines[0] || '');
+
+        if (!isAcceptedMatch) {
+          // NEVER output a bogus card suggestion for non-card objects (keyboards, desk mats, etc.)
+          setMatchedCard(null);
+          setCandidates([]);
+          setMatchConfidence(0);
+          setMatchSource(data.matchSource || 'rejected_not_card');
+          setDetectedSetInfo({ setCode: '', collectorNumber: '' });
+          const errMsg = ocrFailedMessage
+            ? `OCR issue: ${ocrFailedMessage}. Try refreshing or typing the card name manually.`
+            : data.error || 'Not a Magic card — place an MTG card clearly inside the frame.';
+          setScanMessage(errMsg);
+          showScanErrorBanner(errMsg);
+          return;
+        }
+
+        const best = data.bestMatch!;
+        setEditableQuery(data.cleanedTitle || best.name);
         setDetectedSetInfo({
           setCode: data.detectedSetCode || '',
           collectorNumber: data.detectedCollectorNumber || ''
         });
         setMatchConfidence(data.confidence || 0);
         setMatchSource(data.matchSource || '');
-        setCandidates(data.candidates || []);
-        setMatchedCard(data.bestMatch || null);
+        setCandidates(data.candidates || [best]);
+        setMatchedCard(best);
         setQuantity(1);
 
-        if (!data.bestMatch) {
-          if (ocrFailedMessage) {
-            setScanMessage(`OCR issue: ${ocrFailedMessage}. Try refreshing or typing the card name below.`);
-          } else {
-            setScanMessage(
-              rawTitleSummary
-                ? `Read "${data.cleanedTitle || rawTitleSummary}" — couldn't lock onto a card. Tilt slightly to reduce glare or edit the name below.`
-                : 'No readable text found inside the amber Card Name box. Move closer so the card fills the frame (check the mini crop preview below).'
-            );
-          }
-        } else {
-          const best = data.bestMatch;
-          const isSameHeldCard =
-            isAutoTrigger &&
-            lastAutoScannedCardIdRef.current &&
-            lastAutoScannedCardIdRef.current === best.scryfall_id;
+        const isSameHeldCard =
+          isAutoTrigger &&
+          lastAutoScannedCardIdRef.current &&
+          lastAutoScannedCardIdRef.current === best.scryfall_id;
 
-          if (!isSameHeldCard) {
-            if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
-              navigator.vibrate(30);
-            }
-            lastAutoScannedCardIdRef.current = best.scryfall_id;
-            const autoAddThreshold = sensitivity === 'high' ? 80 : sensitivity === 'normal' ? 86 : 92;
-            if (autoAddEnabled && (data.confidence || 0) >= autoAddThreshold) {
-              await addCardToVault(best, 1);
-            } else if (!autoAddEnabled) {
-              // Stage automatically into the bottom sliding verification bar
-              stageScannedCard(best, data.candidates || [best], data.confidence || 0);
-            } else {
-              // Auto-Add is ON, but confidence was below auto-add threshold — notify user to verify
-              showScanBanner(
-                `✓ Scanned: ${best.name} (${best.set_code.toUpperCase()}) — Tap Add to confirm`
-              );
-            }
+        if (!isSameHeldCard) {
+          if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+            navigator.vibrate(30);
+          }
+          lastAutoScannedCardIdRef.current = best.scryfall_id;
+          const autoAddThreshold = sensitivity === 'high' ? 82 : sensitivity === 'normal' ? 88 : 93;
+          if (autoAddEnabled && (data.confidence || 0) >= autoAddThreshold) {
+            await addCardToVault(best, 1);
+          } else if (!autoAddEnabled) {
+            // Stage automatically into the bottom sliding verification bar
+            stageScannedCard(best, data.candidates || [best], data.confidence || 0);
+          } else {
+            // Auto-Add is ON, but confidence was below auto-add threshold — notify user to verify
+            showScanBanner(
+              `✓ Scanned: ${best.name} (${best.set_code.toUpperCase()}) — Tap Add to confirm`
+            );
           }
         }
       } catch (err: any) {
-        setScanMessage(err?.message || 'Scan failed — please try again.');
+        const msg = err?.message || 'Scan failed — please try again.';
+        setScanMessage(msg);
+        showScanErrorBanner(msg);
       } finally {
         scanningRef.current = false;
         setScanning(false);
         lastAutoScanAtRef.current = Date.now();
       }
     },
-    [ensureOcrWorker, autoAddEnabled, sensitivity, addCardToVault, stageScannedCard, showScanBanner]
+    [ensureOcrWorker, autoAddEnabled, sensitivity, addCardToVault, stageScannedCard, showScanBanner, showScanErrorBanner]
   );
 
   // Trigger scan from the live video viewfinder
@@ -904,10 +1161,10 @@ export const CardScannerModal: React.FC<CardScannerModalProps> = ({
     steadyTicksRef.current = 0;
     setAutoScanHint('Hold card in frame...');
 
-    const steadyMaxDelta = sensitivity === 'high' ? 15 : sensitivity === 'normal' ? 10 : 6.5;
-    const motionResetDelta = sensitivity === 'high' ? 18 : sensitivity === 'normal' ? 15 : 12;
-    const requiredTicks = sensitivity === 'high' ? 1 : 2;
-    const cooldownMs = sensitivity === 'high' ? 1900 : 2400;
+    const steadyMaxDelta = sensitivity === 'high' ? 14 : sensitivity === 'normal' ? 9 : 5.5;
+    const motionResetDelta = sensitivity === 'high' ? 17 : sensitivity === 'normal' ? 14 : 11;
+    const requiredTicks = sensitivity === 'high' ? 1 : sensitivity === 'normal' ? 2 : 3;
+    const cooldownMs = sensitivity === 'high' ? 1800 : sensitivity === 'normal' ? 2200 : 2600;
 
     const sampleCanvas = document.createElement('canvas');
     sampleCanvas.width = 48;
@@ -1009,7 +1266,8 @@ export const CardScannerModal: React.FC<CardScannerModalProps> = ({
         body: JSON.stringify({
           rawTitle: q,
           setCode: detectedSetInfo.setCode,
-          collectorNumber: detectedSetInfo.collectorNumber
+          collectorNumber: detectedSetInfo.collectorNumber,
+          isManualQuery: true
         })
       });
       if (res.ok) {
@@ -1171,11 +1429,11 @@ export const CardScannerModal: React.FC<CardScannerModalProps> = ({
             value={sensitivity}
             onChange={e => setSensitivity(e.target.value as 'high' | 'normal' | 'strict')}
             className="px-2 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-sky-300 font-bold text-xs"
-            title="Auto-Scan sensitivity (High works best handheld)"
+            title="Auto-Scan sensitivity (Strict prevents false scans on non-card objects)"
           >
-            <option value="high">Sensitivity: High</option>
-            <option value="normal">Sensitivity: Normal</option>
             <option value="strict">Sensitivity: Strict</option>
+            <option value="normal">Sensitivity: Normal</option>
+            <option value="high">Sensitivity: High</option>
           </select>
 
           <label
@@ -1310,11 +1568,13 @@ export const CardScannerModal: React.FC<CardScannerModalProps> = ({
                 <div
                   ref={cardFrameRef}
                   className={`relative h-full max-h-[460px] aspect-[63/88] rounded-2xl border-2 transition-all duration-200 ${
-                    scanPulse
-                      ? 'border-emerald-400 shadow-[0_0_0_9999px_rgba(2,6,23,0.58),0_0_30px_rgba(52,211,153,0.7)]'
-                      : scanning
-                        ? 'border-amber-400 shadow-[0_0_0_9999px_rgba(2,6,23,0.62)]'
-                        : 'border-amber-400/85 shadow-[0_0_0_9999px_rgba(2,6,23,0.58)]'
+                    scanErrorPulse
+                      ? 'border-rose-500 shadow-[0_0_0_9999px_rgba(2,6,23,0.62),0_0_30px_rgba(244,63,94,0.75)]'
+                      : scanPulse
+                        ? 'border-emerald-400 shadow-[0_0_0_9999px_rgba(2,6,23,0.58),0_0_30px_rgba(52,211,153,0.7)]'
+                        : scanning
+                          ? 'border-amber-400 shadow-[0_0_0_9999px_rgba(2,6,23,0.62)]'
+                          : 'border-amber-400/85 shadow-[0_0_0_9999px_rgba(2,6,23,0.58)]'
                   }`}
                 >
                   {/* Corner Brackets */}
@@ -1401,6 +1661,16 @@ export const CardScannerModal: React.FC<CardScannerModalProps> = ({
                 </div>
               </div>
             )}
+
+            {/* Non-Card / Scan Rejection Error Banner inside Viewfinder */}
+            {scanErrorToast && !justAddedToast && (
+              <div className="absolute top-14 inset-x-4 flex justify-center pointer-events-none z-20">
+                <div className="px-3.5 py-2 rounded-2xl bg-rose-600/95 border border-rose-300/60 text-white font-extrabold text-xs shadow-xl flex items-center gap-1.5 max-w-full">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span className="line-clamp-2">{scanErrorToast}</span>
+                </div>
+              </div>
+            )}
           </div>
 
           {/* RIGHT (Desktop) / TOGGLEABLE DRAWER (Mobile): Matched Card Confirmation & Session Tray */}
@@ -1454,8 +1724,9 @@ export const CardScannerModal: React.FC<CardScannerModalProps> = ({
               </form>
 
               {scanMessage && (
-                <div className="p-2.5 rounded-xl bg-amber-950/40 border border-amber-500/40 text-amber-200 text-xs leading-relaxed">
-                  {scanMessage}
+                <div className="p-2.5 rounded-xl bg-rose-950/60 border border-rose-500/50 text-rose-200 text-xs leading-relaxed flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                  <span>{scanMessage}</span>
                 </div>
               )}
 

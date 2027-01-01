@@ -2431,7 +2431,10 @@ async function handleApi(req, res, url) {
         rawCollector: body.rawCollector || '',
         setCode: body.setCode || '',
         collectorNumber: body.collectorNumber || '',
-        imageBase64: body.imageBase64 || ''
+        imageBase64: body.imageBase64 || '',
+        sensitivity: body.sensitivity || 'strict',
+        ocrConfidence: typeof body.ocrConfidence === 'number' ? body.ocrConfidence : null,
+        isManualQuery: Boolean(body.isManualQuery)
       });
       const ownedMap = getCachedOwnedMap(userId);
       const enrichOwned = c => (c ? { ...c, owned_qty: ownedMap.get(String(c.name || '').toLowerCase()) || 0 } : null);

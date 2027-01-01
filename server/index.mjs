@@ -2231,6 +2231,85 @@ async function handleApi(req, res, url) {
       return sendJson(res, 200, { items: getAllInventoryEnriched(userId) });
     }
 
+    // 3b. POST /api/inventory/bulk-add (Atomic batch add for verified scanned cards)
+    if (pathname === '/api/inventory/bulk-add' && method === 'POST') {
+      const body = await readJsonBody(req);
+      const entries = Array.isArray(body.entries) ? body.entries : [];
+      if (entries.length === 0) {
+        return sendJson(res, 400, { error: 'No cards provided to add.' });
+      }
+
+      const selectExisting = db.prepare(`
+        SELECT id, quantity FROM inventory
+        WHERE user_id = ? AND scryfall_id = ? AND finish = ? AND condition = ? AND language = ? AND location = ? AND COALESCE(notes, '') = ?
+      `);
+      const updateQty = db.prepare(`
+        UPDATE inventory SET quantity = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?
+      `);
+      const insertRow = db.prepare(`
+        INSERT INTO inventory (user_id, scryfall_id, name, set_code, collector_number, quantity, finish, condition, language, location, purchase_price, notes)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `);
+      const checkCache = db.prepare(`SELECT scryfall_id FROM cards_cache WHERE scryfall_id = ?`);
+
+      let addedCount = 0;
+      db.exec('BEGIN TRANSACTION');
+      try {
+        for (const entry of entries) {
+          const card = entry?.card;
+          if (!card || !card.scryfall_id || !card.name) continue;
+          const qty = Math.max(1, Number(entry.quantity || 1));
+          const finish = entry.finish || 'nonfoil';
+          const condition = entry.condition || 'NM';
+          const language = entry.language || 'EN';
+          const location = entry.location || 'Main Binder';
+          const cleanNotes = String(entry.notes || '').trim();
+
+          const existingCache = checkCache.get(card.scryfall_id);
+          if (!existingCache || card.type_line) {
+            upsertCardCache(card);
+          }
+
+          const existing = selectExisting.get(
+            userId,
+            card.scryfall_id,
+            finish,
+            condition,
+            language,
+            location,
+            cleanNotes
+          );
+          if (existing) {
+            updateQty.run(existing.quantity + qty, existing.id);
+          } else {
+            insertRow.run(
+              userId,
+              card.scryfall_id,
+              card.name,
+              card.set_code || '',
+              card.collector_number || '',
+              qty,
+              finish,
+              condition,
+              language,
+              location,
+              entry.purchase_price !== undefined && entry.purchase_price !== null && entry.purchase_price !== ''
+                ? Number(entry.purchase_price)
+                : null,
+              cleanNotes
+            );
+          }
+          addedCount += qty;
+        }
+        db.exec('COMMIT');
+      } catch (err) {
+        db.exec('ROLLBACK');
+        throw err;
+      }
+
+      return sendJson(res, 200, { ok: true, addedCount, items: getAllInventoryEnriched(userId) });
+    }
+
     // 4. POST /api/inventory/bulk-delete
     if (pathname === '/api/inventory/bulk-delete' && method === 'POST') {
       const body = await readJsonBody(req);

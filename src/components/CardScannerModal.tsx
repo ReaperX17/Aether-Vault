@@ -42,6 +42,18 @@ interface ScannedSessionEntry {
   unitTcg: number;
 }
 
+interface StagedScanCard {
+  key: string;
+  card: MtgCard;
+  quantity: number;
+  finish: FinishType;
+  condition: ConditionType;
+  location: string;
+  unitTcg: number;
+  confidence: number;
+  candidates: MtgCard[];
+}
+
 interface OcrMatchResponse {
   bestMatch: MtgCard | null;
   candidates: MtgCard[];
@@ -214,7 +226,9 @@ export const CardScannerModal: React.FC<CardScannerModalProps> = ({
   const steadyTicksRef = useRef<number>(0);
   const motionSinceLastScanRef = useRef<boolean>(true);
   const lastAutoScanAtRef = useRef<number>(0);
+  const lastAutoScannedCardIdRef = useRef<string | null>(null);
   const scanningRef = useRef<boolean>(false);
+  const stagingSliderRef = useRef<HTMLDivElement | null>(null);
 
   // Camera state
   const [facingMode, setFacingMode] = useState<'environment' | 'user'>('environment');
@@ -222,7 +236,7 @@ export const CardScannerModal: React.FC<CardScannerModalProps> = ({
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [torchSupported, setTorchSupported] = useState(false);
   const [torchOn, setTorchOn] = useState(false);
-  const [autoScanEnabled, setAutoScanEnabled] = useState(false);
+  const [autoScanEnabled, setAutoScanEnabled] = useState(true);
   const [autoAddEnabled, setAutoAddEnabled] = useState(false);
   const [sensitivity, setSensitivity] = useState<'high' | 'normal' | 'strict'>('high');
   const [autoScanHint, setAutoScanHint] = useState<string>('');
@@ -257,8 +271,11 @@ export const CardScannerModal: React.FC<CardScannerModalProps> = ({
   const [justAddedToast, setJustAddedToast] = useState<string | null>(null);
   const [showPrintingPicker, setShowPrintingPicker] = useState<boolean>(false);
 
-  // Session scan log
+  // Session scan log (already saved to Collection) & Temporary Verification Queue (when Auto-Add is OFF)
   const [sessionHistory, setSessionHistory] = useState<ScannedSessionEntry[]>([]);
+  const [stagedCards, setStagedCards] = useState<StagedScanCard[]>([]);
+  const [activeStagedKey, setActiveStagedKey] = useState<string | null>(null);
+  const [addingAllStaged, setAddingAllStaged] = useState<boolean>(false);
 
   const allLocations = useMemo(
     () =>
@@ -526,11 +543,140 @@ export const CardScannerModal: React.FC<CardScannerModalProps> = ({
     }
   };
 
+  const showScanBanner = useCallback((msg: string) => {
+    setJustAddedToast(msg);
+    setTimeout(() => {
+      setJustAddedToast(prev => (prev === msg ? null : prev));
+    }, 2800);
+  }, []);
+
+  // Push a scanned card into the temporary verification sliding bar (when Auto-Add is OFF)
+  const stageScannedCard = useCallback(
+    (cardToStage: MtgCard, cardCandidates: MtgCard[], confidence: number) => {
+      const unitTcg = getCardUnitTcgPrice(cardToStage, finish);
+      const newKey = `staged-${cardToStage.scryfall_id}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const entry: StagedScanCard = {
+        key: newKey,
+        card: cardToStage,
+        quantity: 1,
+        finish,
+        condition,
+        location,
+        unitTcg,
+        confidence,
+        candidates: cardCandidates
+      };
+      setStagedCards(prev => [entry, ...prev]);
+      setActiveStagedKey(newKey);
+      requestAnimationFrame(() => {
+        stagingSliderRef.current?.scrollTo({ left: 0, behavior: 'smooth' });
+      });
+      showScanBanner(
+        `✓ Scanned: ${cardToStage.name} (${cardToStage.set_code.toUpperCase()}) • ${formatUsd(unitTcg)}`
+      );
+    },
+    [finish, condition, location, showScanBanner]
+  );
+
+  // Batch-add ALL temporarily stored verified cards into Collection Vault
+  const handleAddAllStagedCards = useCallback(async () => {
+    if (stagedCards.length === 0 || addingAllStaged) return;
+    setAddingAllStaged(true);
+    setScanMessage(null);
+    try {
+      const payloadEntries = stagedCards.map(s => ({
+        card: s.card,
+        quantity: s.quantity,
+        finish: s.finish,
+        condition: s.condition,
+        location: s.location
+      }));
+
+      let res = await fetch('/api/inventory/bulk-add', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ entries: payloadEntries })
+      });
+
+      let nextItems: InventoryItem[] = [];
+      let totalAdded = stagedCards.reduce((sum, s) => sum + s.quantity, 0);
+
+      if (res.status === 404) {
+        // Fallback if older server instance doesn't have /api/inventory/bulk-add yet
+        for (const entry of payloadEntries) {
+          const singleRes = await fetch('/api/inventory', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(entry)
+          });
+          if (singleRes.ok) {
+            const j = await singleRes.json();
+            nextItems = j.items || nextItems;
+          }
+        }
+      } else {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const json = await res.json();
+        nextItems = json.items || [];
+        totalAdded = Number(json.addedCount || totalAdded);
+      }
+
+      if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+        navigator.vibrate([30, 40, 30]);
+      }
+
+      const addedHistoryEntries: ScannedSessionEntry[] = stagedCards.map(s => {
+        const matchedInv = nextItems.find(
+          i => i.scryfall_id === s.card.scryfall_id && i.location === s.location && i.finish === s.finish
+        );
+        return {
+          key: `${s.key}-saved`,
+          inventoryId: matchedInv?.id,
+          card: s.card,
+          quantity: s.quantity,
+          finish: s.finish,
+          condition: s.condition,
+          location: s.location,
+          unitTcg: s.unitTcg
+        };
+      });
+
+      setSessionHistory(prev => [...addedHistoryEntries, ...prev]);
+      setStagedCards([]);
+      setActiveStagedKey(null);
+      setMatchedCard(null);
+      setCandidates([]);
+      lastAutoScannedCardIdRef.current = null;
+      showScanBanner(`✓ Added ${totalAdded} card${totalAdded === 1 ? '' : 's'} to your Collection!`);
+      await onCardAddedToInventory(nextItems);
+    } catch (err: any) {
+      setScanMessage(`Could not add scanned cards: ${err?.message || 'network error'}`);
+    } finally {
+      setAddingAllStaged(false);
+    }
+  }, [stagedCards, addingAllStaged, onCardAddedToInventory, showScanBanner]);
+
+  const updateStagedEntry = useCallback((key: string, updater: (prev: StagedScanCard) => StagedScanCard | null) => {
+    setStagedCards(prev => {
+      const next: StagedScanCard[] = [];
+      for (const item of prev) {
+        if (item.key !== key) {
+          next.push(item);
+        } else {
+          const updated = updater(item);
+          if (updated) next.push(updated);
+        }
+      }
+      return next;
+    });
+  }, []);
+
   // Run OCR + backend fuzzy match on a cropped card region from either live video or an uploaded image
   const processCardRegion = useCallback(
     async (
       source: HTMLVideoElement | HTMLImageElement,
-      cardBox: { x: number; y: number; w: number; h: number }
+      cardBox: { x: number; y: number; w: number; h: number },
+      isAutoTrigger = false
     ) => {
       if (scanningRef.current) return;
       scanningRef.current = true;
@@ -695,12 +841,29 @@ export const CardScannerModal: React.FC<CardScannerModalProps> = ({
             );
           }
         } else {
-          if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
-            navigator.vibrate(20);
-          }
-          const autoAddThreshold = sensitivity === 'high' ? 80 : sensitivity === 'normal' ? 86 : 92;
-          if (autoAddEnabled && (data.confidence || 0) >= autoAddThreshold) {
-            await addCardToVault(data.bestMatch, 1);
+          const best = data.bestMatch;
+          const isSameHeldCard =
+            isAutoTrigger &&
+            lastAutoScannedCardIdRef.current &&
+            lastAutoScannedCardIdRef.current === best.scryfall_id;
+
+          if (!isSameHeldCard) {
+            if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+              navigator.vibrate(30);
+            }
+            lastAutoScannedCardIdRef.current = best.scryfall_id;
+            const autoAddThreshold = sensitivity === 'high' ? 80 : sensitivity === 'normal' ? 86 : 92;
+            if (autoAddEnabled && (data.confidence || 0) >= autoAddThreshold) {
+              await addCardToVault(best, 1);
+            } else if (!autoAddEnabled) {
+              // Stage automatically into the bottom sliding verification bar
+              stageScannedCard(best, data.candidates || [best], data.confidence || 0);
+            } else {
+              // Auto-Add is ON, but confidence was below auto-add threshold — notify user to verify
+              showScanBanner(
+                `✓ Scanned: ${best.name} (${best.set_code.toUpperCase()}) — Tap Add to confirm`
+              );
+            }
           }
         }
       } catch (err: any) {
@@ -711,15 +874,16 @@ export const CardScannerModal: React.FC<CardScannerModalProps> = ({
         lastAutoScanAtRef.current = Date.now();
       }
     },
-    [ensureOcrWorker, autoAddEnabled, sensitivity, addCardToVault]
+    [ensureOcrWorker, autoAddEnabled, sensitivity, addCardToVault, stageScannedCard, showScanBanner]
   );
 
   // Trigger scan from the live video viewfinder
   const handleScanLiveFrame = useCallback(() => {
     const video = videoRef.current;
     if (!video || !cameraReady || video.readyState < 2) return;
+    lastAutoScannedCardIdRef.current = null;
     const box = computeCardFrameInVideo(video, cardFrameRef.current);
-    void processCardRegion(video, box);
+    void processCardRegion(video, box, false);
   }, [cameraReady, processCardRegion]);
 
   // Hands-free Auto-Scan loop with configurable handheld sensitivity (High / Normal / Strict)
@@ -769,6 +933,7 @@ export const CardScannerModal: React.FC<CardScannerModalProps> = ({
 
         if (meanDelta > motionResetDelta) {
           motionSinceLastScanRef.current = true;
+          lastAutoScannedCardIdRef.current = null;
           steadyTicksRef.current = 0;
           setAutoScanHint('Card moving — hold steady...');
         } else if (meanDelta <= steadyMaxDelta) {
@@ -778,7 +943,7 @@ export const CardScannerModal: React.FC<CardScannerModalProps> = ({
             motionSinceLastScanRef.current = false;
             steadyTicksRef.current = 0;
             setAutoScanHint('Scanning!');
-            void processCardRegion(video, box);
+            void processCardRegion(video, box, true);
           } else if (motionSinceLastScanRef.current) {
             setAutoScanHint('Locking on...');
           } else {
@@ -849,7 +1014,19 @@ export const CardScannerModal: React.FC<CardScannerModalProps> = ({
         setMatchedCard(data.bestMatch || null);
         setMatchConfidence(data.confidence || 0);
         setMatchSource(data.matchSource || 'manual');
-        if (!data.bestMatch) {
+        if (data.bestMatch) {
+          if (activeStagedKey) {
+            updateStagedEntry(activeStagedKey, prev => ({
+              ...prev,
+              card: data.bestMatch!,
+              candidates: data.candidates || [data.bestMatch!],
+              confidence: data.confidence || 0,
+              unitTcg: getCardUnitTcgPrice(data.bestMatch!, prev.finish)
+            }));
+          } else if (!autoAddEnabled) {
+            stageScannedCard(data.bestMatch, data.candidates || [data.bestMatch], data.confidence || 0);
+          }
+        } else {
           setScanMessage(`No card found matching "${q}".`);
         }
       }
@@ -866,6 +1043,13 @@ export const CardScannerModal: React.FC<CardScannerModalProps> = ({
       Math.round(sessionHistory.reduce((s, item) => s + item.unitTcg * item.quantity, 0) * 100) / 100;
     return { totalCards, totalTcg };
   }, [sessionHistory]);
+
+  const stagedStats = useMemo(() => {
+    const totalCards = stagedCards.reduce((s, item) => s + item.quantity, 0);
+    const totalTcg =
+      Math.round(stagedCards.reduce((s, item) => s + item.unitTcg * item.quantity, 0) * 100) / 100;
+    return { totalCards, totalTcg };
+  }, [stagedCards]);
 
   if (!isOpen) return null;
 
@@ -1316,12 +1500,18 @@ export const CardScannerModal: React.FC<CardScannerModalProps> = ({
                     </div>
                   </div>
 
-                  {/* Quantity Stepper + Giant Thumb-Friendly Add Button */}
+                  {/* Quantity Stepper + Quick Action Button */}
                   <div className="flex items-center gap-2 pt-2 border-t border-slate-800">
                     <div className="flex items-center bg-slate-900 rounded-xl border border-slate-700 p-1">
                       <button
                         type="button"
-                        onClick={() => setQuantity(q => Math.max(1, q - 1))}
+                        onClick={() => {
+                          const nextQ = Math.max(1, quantity - 1);
+                          setQuantity(nextQ);
+                          if (activeStagedKey) {
+                            updateStagedEntry(activeStagedKey, prev => ({ ...prev, quantity: nextQ }));
+                          }
+                        }}
                         className="p-2 rounded-lg hover:bg-slate-800 text-slate-200 cursor-pointer"
                       >
                         <Minus className="w-4 h-4" />
@@ -1331,28 +1521,41 @@ export const CardScannerModal: React.FC<CardScannerModalProps> = ({
                       </span>
                       <button
                         type="button"
-                        onClick={() => setQuantity(q => q + 1)}
+                        onClick={() => {
+                          const nextQ = quantity + 1;
+                          setQuantity(nextQ);
+                          if (activeStagedKey) {
+                            updateStagedEntry(activeStagedKey, prev => ({ ...prev, quantity: nextQ }));
+                          }
+                        }}
                         className="p-2 rounded-lg hover:bg-slate-800 text-slate-200 cursor-pointer"
                       >
                         <Plus className="w-4 h-4" />
                       </button>
                     </div>
 
-                    <button
-                      type="button"
-                      disabled={addingCard}
-                      onClick={() => void addCardToVault(matchedCard)}
-                      className="flex-1 py-3 px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 active:scale-[0.99] disabled:opacity-50 text-slate-950 font-black text-sm flex items-center justify-center gap-1.5 shadow-lg shadow-emerald-500/20 transition cursor-pointer"
-                    >
-                      {addingCard ? (
-                        <Loader2 className="w-4 h-4 animate-spin" />
-                      ) : (
-                        <Plus className="w-4 h-4" />
-                      )}
-                      <span>
-                        Add {quantity > 1 ? `${quantity}x ` : ''}to {location}
-                      </span>
-                    </button>
+                    {activeStagedKey ? (
+                      <div className="flex-1 py-2.5 px-3 rounded-xl bg-emerald-950/50 border border-emerald-500/40 text-emerald-200 font-bold text-xs flex items-center justify-center gap-1.5">
+                        <Check className="w-4 h-4 text-emerald-400 shrink-0" />
+                        <span>In Tray — Tap Add Below</span>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={addingCard}
+                        onClick={() => void addCardToVault(matchedCard)}
+                        className="flex-1 py-3 px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 active:scale-[0.99] disabled:opacity-50 text-slate-950 font-black text-sm flex items-center justify-center gap-1.5 shadow-lg shadow-emerald-500/20 transition cursor-pointer"
+                      >
+                        {addingCard ? (
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                        ) : (
+                          <Plus className="w-4 h-4" />
+                        )}
+                        <span>
+                          Add {quantity > 1 ? `${quantity}x ` : ''}to {location}
+                        </span>
+                      </button>
+                    )}
                   </div>
                 </div>
               ) : (
@@ -1393,6 +1596,13 @@ export const CardScannerModal: React.FC<CardScannerModalProps> = ({
                           onClick={() => {
                             setMatchedCard(c);
                             setEditableQuery(c.name);
+                            if (activeStagedKey) {
+                              updateStagedEntry(activeStagedKey, prev => ({
+                                ...prev,
+                                card: c,
+                                unitTcg: getCardUnitTcgPrice(c, prev.finish)
+                              }));
+                            }
                           }}
                           className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold border transition cursor-pointer flex items-center gap-1.5 ${
                             isSel
@@ -1463,6 +1673,168 @@ export const CardScannerModal: React.FC<CardScannerModalProps> = ({
             </div>
           </div>
         </div>
+
+        {/* BOTTOM SLIDING TEMPORARY STORAGE BAR (Verify scanned cards before clicking Add) */}
+        {(!autoAddEnabled || stagedCards.length > 0) && (
+          <div className="shrink-0 bg-slate-950/95 border-t border-slate-700/90 px-3 sm:px-4 py-2.5 flex items-center gap-3 shadow-[0_-8px_24px_rgba(0,0,0,0.45)]">
+            {/* Horizontal Sliding Scanned Cards Strip */}
+            <div
+              ref={stagingSliderRef}
+              className="flex-1 min-w-0 flex items-center gap-2 overflow-x-auto pb-1 snap-x"
+            >
+              {stagedCards.length === 0 ? (
+                <div className="flex items-center gap-2 text-xs text-slate-400 py-2 px-1">
+                  <ScanLine className="w-4 h-4 text-emerald-400 shrink-0" />
+                  <span className="truncate">
+                    Auto-scan active — scanned cards appear here so you can verify them, then tap <strong className="text-emerald-300">Add</strong>.
+                  </span>
+                </div>
+              ) : (
+                stagedCards.map(entry => {
+                  const isActive = activeStagedKey === entry.key;
+                  return (
+                    <div
+                      key={entry.key}
+                      onClick={() => {
+                        setActiveStagedKey(entry.key);
+                        setMatchedCard(entry.card);
+                        setEditableQuery(entry.card.name);
+                        setCandidates(entry.candidates || [entry.card]);
+                        setMatchConfidence(entry.confidence);
+                        setQuantity(entry.quantity);
+                      }}
+                      className={`snap-start shrink-0 w-[215px] sm:w-[235px] p-2 rounded-xl border flex items-center gap-2 transition cursor-pointer ${
+                        isActive
+                          ? 'bg-amber-500/15 border-amber-400 ring-1 ring-amber-400/50'
+                          : 'bg-slate-900 border-slate-800 hover:border-slate-600'
+                      }`}
+                      title="Tap to inspect or change set/printing"
+                    >
+                      {entry.card.image_small ? (
+                        <img
+                          src={entry.card.image_small}
+                          alt={entry.card.name}
+                          className="w-9 h-12 rounded-md object-cover border border-slate-700 shrink-0"
+                        />
+                      ) : (
+                        <div className="w-9 h-12 rounded-md bg-slate-800 border border-slate-700 shrink-0" />
+                      )}
+
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <div className="flex items-start justify-between gap-1">
+                          <div className="text-[11px] font-bold text-slate-100 truncate">
+                            {entry.card.name}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={e => {
+                              e.stopPropagation();
+                              updateStagedEntry(entry.key, () => null);
+                              if (activeStagedKey === entry.key) setActiveStagedKey(null);
+                            }}
+                            className="p-0.5 rounded text-slate-400 hover:text-rose-300 hover:bg-rose-950/60 cursor-pointer shrink-0"
+                            title="Remove from scanned tray"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+
+                        <div className="flex items-center gap-1 text-[10px] text-slate-400 font-mono">
+                          <span className="text-amber-300 uppercase font-bold">{entry.card.set_code}</span>
+                          {entry.finish !== 'nonfoil' && (
+                            <span className="px-1 rounded bg-amber-500/20 text-amber-200 uppercase text-[9px] font-bold">
+                              {entry.finish}
+                            </span>
+                          )}
+                          <span className="text-sky-300 ml-auto font-bold">
+                            {formatUsd(entry.unitTcg * entry.quantity)}
+                          </span>
+                        </div>
+
+                        <div className="flex items-center justify-between pt-0.5">
+                          <span className="text-[9px] text-slate-500 truncate max-w-[85px]">
+                            {entry.location}
+                          </span>
+                          <div
+                            className="inline-flex items-center gap-1 bg-slate-950 rounded-lg border border-slate-800 px-1 py-0.5"
+                            onClick={e => e.stopPropagation()}
+                          >
+                            <button
+                              type="button"
+                              onClick={() =>
+                                updateStagedEntry(entry.key, prev =>
+                                  prev.quantity <= 1 ? null : { ...prev, quantity: prev.quantity - 1 }
+                                )
+                              }
+                              className="p-0.5 text-slate-300 hover:text-white cursor-pointer"
+                              title="Decrease quantity"
+                            >
+                              <Minus className="w-2.5 h-2.5" />
+                            </button>
+                            <span className="font-mono font-extrabold text-[10px] text-amber-300 px-1">
+                              {entry.quantity}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                updateStagedEntry(entry.key, prev => ({
+                                  ...prev,
+                                  quantity: prev.quantity + 1
+                                }))
+                              }
+                              className="p-0.5 text-slate-300 hover:text-white cursor-pointer"
+                              title="Increase quantity"
+                            >
+                              <Plus className="w-2.5 h-2.5" />
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            {/* Right Pinned Summary + Clean "Add" Button */}
+            <div className="shrink-0 flex items-center gap-2.5 pl-2 border-l border-slate-800">
+              {stagedStats.totalCards > 0 && (
+                <div className="text-right hidden sm:block">
+                  <div className="text-[11px] font-extrabold text-slate-100 font-mono">
+                    {stagedStats.totalCards} card{stagedStats.totalCards === 1 ? '' : 's'}
+                  </div>
+                  <div className="text-[10px] font-mono font-bold text-sky-300">
+                    {formatUsd(stagedStats.totalTcg)}
+                  </div>
+                </div>
+              )}
+
+              <button
+                type="button"
+                disabled={stagedCards.length === 0 || addingAllStaged}
+                onClick={() => void handleAddAllStagedCards()}
+                className="px-5 py-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed text-slate-950 font-black text-sm flex items-center gap-1.5 shadow-lg shadow-emerald-500/25 transition cursor-pointer shrink-0"
+                title={
+                  stagedStats.totalCards > 0
+                    ? `Add all ${stagedStats.totalCards} verified card(s) to your Collection`
+                    : 'Scan cards first to verify and add'
+                }
+              >
+                {addingAllStaged ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Plus className="w-4 h-4" />
+                )}
+                <span>Add</span>
+                {stagedStats.totalCards > 0 && (
+                  <span className="px-1.5 py-0.5 rounded-full bg-slate-950/20 text-slate-950 font-mono text-xs font-black">
+                    {stagedStats.totalCards}
+                  </span>
+                )}
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Printing / Set Switcher inside Scanner */}
@@ -1473,6 +1845,13 @@ export const CardScannerModal: React.FC<CardScannerModalProps> = ({
           onClose={() => setShowPrintingPicker(false)}
           onSelectPrinting={newPrinting => {
             setMatchedCard(newPrinting);
+            if (activeStagedKey) {
+              updateStagedEntry(activeStagedKey, prev => ({
+                ...prev,
+                card: newPrinting,
+                unitTcg: getCardUnitTcgPrice(newPrinting, prev.finish)
+              }));
+            }
             setShowPrintingPicker(false);
           }}
         />

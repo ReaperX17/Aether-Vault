@@ -22,6 +22,7 @@ import { DualPriceBadge, formatUsd } from './PriceBadge';
 import { RarityBadge } from './RarityBadge';
 import { GameChangerBadge } from './GameChangerBadge';
 import { PrintingPickerModal } from './PrintingPickerModal';
+import { CardZoomModal, ZoomableCard } from './CardZoomModal';
 
 interface CardScannerModalProps {
   isOpen: boolean;
@@ -270,6 +271,9 @@ export const CardScannerModal: React.FC<CardScannerModalProps> = ({
   const [addingCard, setAddingCard] = useState<boolean>(false);
   const [justAddedToast, setJustAddedToast] = useState<string | null>(null);
   const [showPrintingPicker, setShowPrintingPicker] = useState<boolean>(false);
+  const [zoomedScannedCard, setZoomedScannedCard] = useState<ZoomableCard | null>(null);
+  const [zoomedCardsList, setZoomedCardsList] = useState<ZoomableCard[]>([]);
+  const [showMobileInspector, setShowMobileInspector] = useState<boolean>(false);
 
   // Session scan log (already saved to Collection) & Temporary Verification Queue (when Auto-Add is OFF)
   const [sessionHistory, setSessionHistory] = useState<ScannedSessionEntry[]>([]);
@@ -298,17 +302,17 @@ export const CardScannerModal: React.FC<CardScannerModalProps> = ({
     }
   }, [defaultLocation]);
 
-  // Escape key closes modal (unless printing picker is open)
+  // Escape key closes modal (unless zoom or printing picker is open)
   useEffect(() => {
     if (!isOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !showPrintingPicker) {
+      if (e.key === 'Escape' && !showPrintingPicker && !zoomedScannedCard) {
         onClose();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isOpen, showPrintingPicker, onClose]);
+  }, [isOpen, showPrintingPicker, zoomedScannedCard, onClose]);
 
   // Lazy-initialize a single warm Tesseract.js English OCR worker served from same-origin /api/ocr-assets/
   const ensureOcrWorker = useCallback(async () => {
@@ -888,7 +892,7 @@ export const CardScannerModal: React.FC<CardScannerModalProps> = ({
 
   // Hands-free Auto-Scan loop with configurable handheld sensitivity (High / Normal / Strict)
   useEffect(() => {
-    if (!isOpen || !cameraReady || !autoScanEnabled) {
+    if (!isOpen || !cameraReady || !autoScanEnabled || Boolean(zoomedScannedCard) || showPrintingPicker) {
       prevSamplePixelsRef.current = null;
       steadyTicksRef.current = 0;
       setAutoScanHint('');
@@ -956,7 +960,7 @@ export const CardScannerModal: React.FC<CardScannerModalProps> = ({
     }, 350);
 
     return () => clearInterval(interval);
-  }, [isOpen, cameraReady, autoScanEnabled, sensitivity, processCardRegion]);
+  }, [isOpen, cameraReady, autoScanEnabled, sensitivity, processCardRegion, zoomedScannedCard, showPrintingPicker]);
 
   // Fallback: handle native phone camera capture or photo library upload
   const handleFilePhotoSelected = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -1186,12 +1190,25 @@ export const CardScannerModal: React.FC<CardScannerModalProps> = ({
             />
             <span>Auto-Add</span>
           </label>
+
+          <button
+            type="button"
+            onClick={() => setShowMobileInspector(prev => !prev)}
+            className={`lg:hidden px-2.5 py-1 rounded-lg border text-[11px] font-bold transition cursor-pointer ${
+              showMobileInspector
+                ? 'bg-amber-500 text-slate-950 border-amber-400'
+                : 'bg-slate-900 text-slate-300 border-slate-700'
+            }`}
+            title="Show or hide manual card search & details"
+          >
+            {showMobileInspector ? 'Hide Edit' : 'Edit / Fix'}
+          </button>
         </div>
 
         {/* Main Responsive Split Body: Camera Viewfinder + Match & Session Panel */}
-        <div className="flex-1 min-h-0 flex flex-col lg:grid lg:grid-cols-12 overflow-y-auto lg:overflow-hidden">
-          {/* LEFT / TOP: Live Camera Viewfinder (7 cols on desktop) */}
-          <div className="lg:col-span-7 relative bg-black flex flex-col items-center justify-center min-h-[340px] sm:min-h-[400px] lg:min-h-0 overflow-hidden shrink-0 lg:shrink">
+        <div className="flex-1 min-h-0 flex flex-col lg:grid lg:grid-cols-12 overflow-hidden">
+          {/* LEFT / TOP: Live Camera Viewfinder (fills screen right down to Added Cards Slider on mobile & desktop) */}
+          <div className="lg:col-span-7 flex-1 min-h-0 relative bg-black flex flex-col items-center justify-end overflow-hidden">
             <video
               ref={videoRef}
               playsInline
@@ -1200,15 +1217,99 @@ export const CardScannerModal: React.FC<CardScannerModalProps> = ({
               className={`w-full h-full object-cover ${cameraReady ? 'opacity-100' : 'opacity-20'}`}
             />
 
-            {/* Card Alignment Overlay (Exact 63:88 MTG Ratio) — Tap anywhere on card to scan */}
+            {/* Top Floating Camera Controls Bar (keeps bottom of scanning box 100% clear & flush with slider!) */}
+            <div className="absolute top-2.5 inset-x-3 flex items-center justify-between gap-2 z-10">
+              {/* Left Utility Controls */}
+              <div className="flex items-center gap-1.5">
+                {torchSupported && (
+                  <button
+                    type="button"
+                    onClick={toggleTorch}
+                    className={`p-2 rounded-full border backdrop-blur-md transition cursor-pointer ${
+                      torchOn
+                        ? 'bg-amber-500 text-slate-950 border-amber-300'
+                        : 'bg-slate-950/80 text-slate-200 border-slate-700 hover:bg-slate-800'
+                    }`}
+                    title={torchOn ? 'Turn Flash Off' : 'Turn Flash On'}
+                  >
+                    {torchOn ? <Zap className="w-4 h-4" /> : <ZapOff className="w-4 h-4" />}
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => setFacingMode(prev => (prev === 'environment' ? 'user' : 'environment'))}
+                  className="p-2 rounded-full bg-slate-950/80 hover:bg-slate-800 text-slate-200 border border-slate-700 backdrop-blur-md transition cursor-pointer"
+                  title="Flip Front / Rear Camera"
+                >
+                  <RefreshCw className="w-4 h-4" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setAutoScanEnabled(prev => !prev)}
+                  className={`px-2.5 py-1.5 rounded-full border backdrop-blur-md text-[11px] font-extrabold flex items-center gap-1 transition cursor-pointer ${
+                    autoScanEnabled
+                      ? 'bg-emerald-500 text-slate-950 border-emerald-300 shadow-md'
+                      : 'bg-slate-950/80 text-slate-200 border-slate-700 hover:bg-slate-800'
+                  }`}
+                  title="Automatically scan whenever a card is held steady in the frame"
+                >
+                  <ScanLine className="w-3.5 h-3.5" />
+                  <span>Auto</span>
+                </button>
+              </div>
+
+              {/* Center Shutter Scan Button */}
+              <button
+                type="button"
+                disabled={scanning || !cameraReady}
+                onClick={handleScanLiveFrame}
+                className="px-4 py-2 rounded-full bg-amber-500 hover:bg-amber-400 active:scale-95 disabled:opacity-50 text-slate-950 font-black text-xs flex items-center gap-1.5 shadow-xl shadow-amber-500/25 border border-amber-200 transition cursor-pointer"
+              >
+                {scanning ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>Scanning...</span>
+                  </>
+                ) : (
+                  <>
+                    <Camera className="w-3.5 h-3.5" />
+                    <span>Scan Card</span>
+                  </>
+                )}
+              </button>
+
+              {/* Right Native Photo / Upload Button */}
+              <button
+                type="button"
+                disabled={scanning}
+                onClick={() => fileInputRef.current?.click()}
+                className="px-2.5 py-1.5 rounded-full bg-slate-950/80 hover:bg-slate-800 text-slate-200 border border-slate-700 backdrop-blur-md text-[11px] font-bold flex items-center gap-1.5 transition cursor-pointer"
+                title="Take a photo with your phone's native camera or upload a card image"
+              >
+                <Upload className="w-3.5 h-3.5 text-amber-400" />
+                <span className="hidden sm:inline">Photo</span>
+              </button>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/*"
+                capture="environment"
+                onChange={handleFilePhotoSelected}
+                className="hidden"
+              />
+            </div>
+
+            {/* Card Alignment Overlay (Exact 63:88 MTG Ratio) — Positioned UP with bottom flush/even with the Added Cards Slider */}
             {cameraReady && (
               <div
                 onClick={() => !scanning && handleScanLiveFrame()}
-                className="absolute inset-0 flex items-center justify-center p-4 cursor-pointer"
+                className="absolute inset-0 flex items-end justify-center pt-14 pb-1 px-3 cursor-pointer"
               >
                 <div
                   ref={cardFrameRef}
-                  className={`relative h-[78%] max-h-[430px] aspect-[63/88] rounded-2xl border-2 transition-all duration-200 ${
+                  className={`relative h-full max-h-[460px] aspect-[63/88] rounded-2xl border-2 transition-all duration-200 ${
                     scanPulse
                       ? 'border-emerald-400 shadow-[0_0_0_9999px_rgba(2,6,23,0.58),0_0_30px_rgba(52,211,153,0.7)]'
                       : scanning
@@ -1291,103 +1392,23 @@ export const CardScannerModal: React.FC<CardScannerModalProps> = ({
               </div>
             )}
 
-            {/* Bottom Floating Camera Controls Bar */}
-            <div className="absolute bottom-3 inset-x-3 flex items-center justify-between gap-2 z-10">
-              {/* Left Utility Controls */}
-              <div className="flex items-center gap-1.5">
-                {torchSupported && (
-                  <button
-                    type="button"
-                    onClick={toggleTorch}
-                    className={`p-2.5 rounded-full border backdrop-blur-md transition cursor-pointer ${
-                      torchOn
-                        ? 'bg-amber-500 text-slate-950 border-amber-300'
-                        : 'bg-slate-950/75 text-slate-200 border-slate-700 hover:bg-slate-800'
-                    }`}
-                    title={torchOn ? 'Turn Flash Off' : 'Turn Flash On'}
-                  >
-                    {torchOn ? <Zap className="w-4 h-4" /> : <ZapOff className="w-4 h-4" />}
-                  </button>
-                )}
-
-                <button
-                  type="button"
-                  onClick={() => setFacingMode(prev => (prev === 'environment' ? 'user' : 'environment'))}
-                  className="p-2.5 rounded-full bg-slate-950/75 hover:bg-slate-800 text-slate-200 border border-slate-700 backdrop-blur-md transition cursor-pointer"
-                  title="Flip Front / Rear Camera"
-                >
-                  <RefreshCw className="w-4 h-4" />
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setAutoScanEnabled(prev => !prev)}
-                  className={`px-3 py-2 rounded-full border backdrop-blur-md text-[11px] font-extrabold flex items-center gap-1 transition cursor-pointer ${
-                    autoScanEnabled
-                      ? 'bg-emerald-500 text-slate-950 border-emerald-300 shadow-md'
-                      : 'bg-slate-950/75 text-slate-200 border-slate-700 hover:bg-slate-800'
-                  }`}
-                  title="Automatically scan whenever a card is held steady in the frame"
-                >
-                  <ScanLine className="w-3.5 h-3.5" />
-                  <span>Auto</span>
-                </button>
-              </div>
-
-              {/* Center Giant Shutter Scan Button */}
-              <button
-                type="button"
-                disabled={scanning || !cameraReady}
-                onClick={handleScanLiveFrame}
-                className="px-5 py-3 rounded-full bg-amber-500 hover:bg-amber-400 active:scale-95 disabled:opacity-50 text-slate-950 font-black text-xs sm:text-sm flex items-center gap-2 shadow-xl shadow-amber-500/25 border-2 border-amber-200 transition cursor-pointer"
-              >
-                {scanning ? (
-                  <>
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                    <span>Scanning...</span>
-                  </>
-                ) : (
-                  <>
-                    <Camera className="w-4 h-4" />
-                    <span>Scan Card</span>
-                  </>
-                )}
-              </button>
-
-              {/* Right Native Photo / Upload Button */}
-              <button
-                type="button"
-                disabled={scanning}
-                onClick={() => fileInputRef.current?.click()}
-                className="px-3 py-2.5 rounded-full bg-slate-950/75 hover:bg-slate-800 text-slate-200 border border-slate-700 backdrop-blur-md text-[11px] font-bold flex items-center gap-1.5 transition cursor-pointer"
-                title="Take a photo with your phone's native camera or upload a card image"
-              >
-                <Upload className="w-3.5 h-3.5 text-amber-400" />
-                <span className="hidden sm:inline">Photo</span>
-              </button>
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept="image/*"
-                capture="environment"
-                onChange={handleFilePhotoSelected}
-                className="hidden"
-              />
-            </div>
-
-            {/* Instant Added Toast inside Viewfinder */}
+            {/* Instant Scanned / Added Success Banner inside Viewfinder */}
             {justAddedToast && (
-              <div className="absolute top-3 inset-x-4 flex justify-center pointer-events-none z-20">
-                <div className="px-3.5 py-2 rounded-full bg-emerald-500 text-slate-950 font-extrabold text-xs shadow-xl flex items-center gap-1.5">
-                  <Check className="w-4 h-4" />
+              <div className="absolute top-14 inset-x-4 flex justify-center pointer-events-none z-20">
+                <div className="px-3.5 py-2 rounded-full bg-emerald-500 text-slate-950 font-extrabold text-xs shadow-xl flex items-center gap-1.5 max-w-full">
+                  <Check className="w-4 h-4 shrink-0" />
                   <span className="truncate">{justAddedToast}</span>
                 </div>
               </div>
             )}
           </div>
 
-          {/* RIGHT / BOTTOM: Matched Card Confirmation & Session Tray (5 cols on desktop) */}
-          <div className="lg:col-span-5 flex flex-col min-h-0 lg:border-l border-t lg:border-t-0 border-slate-800 bg-slate-900">
+          {/* RIGHT (Desktop) / TOGGLEABLE DRAWER (Mobile): Matched Card Confirmation & Session Tray */}
+          <div
+            className={`lg:col-span-5 ${
+              showMobileInspector ? 'flex max-h-[45vh] lg:max-h-none' : 'hidden lg:flex'
+            } flex-col min-h-0 lg:border-l border-t lg:border-t-0 border-slate-800 bg-slate-900`}
+          >
             <div className="p-3.5 sm:p-4 space-y-3 overflow-y-auto flex-1">
               {/* Editable OCR Quick-Fix Bar */}
               <form onSubmit={handleManualQueryMatch} className="space-y-1.5">
@@ -1446,7 +1467,17 @@ export const CardScannerModal: React.FC<CardScannerModalProps> = ({
                       <img
                         src={matchedCard.image_small}
                         alt={matchedCard.name}
-                        className="w-20 h-28 rounded-xl object-cover border border-slate-700 shrink-0 shadow-md"
+                        onClick={() => {
+                          const zCard: ZoomableCard = { ...matchedCard, finish, quantity };
+                          const list: ZoomableCard[] =
+                            stagedCards.length > 0
+                              ? stagedCards.map(s => ({ ...s.card, finish: s.finish, quantity: s.quantity }))
+                              : [zCard];
+                          setZoomedCardsList(list);
+                          setZoomedScannedCard(zCard);
+                        }}
+                        title="Click for blown-up card view"
+                        className="w-20 h-28 rounded-xl object-cover border border-slate-700 hover:border-amber-400 shrink-0 shadow-md cursor-zoom-in transition"
                       />
                     ) : (
                       <div className="w-20 h-28 rounded-xl bg-slate-900 border border-slate-800 flex items-center justify-center text-[10px] text-slate-500 text-center p-1 shrink-0">
@@ -1643,7 +1674,21 @@ export const CardScannerModal: React.FC<CardScannerModalProps> = ({
                     {sessionHistory.map(entry => (
                       <div
                         key={entry.key}
-                        className="px-2.5 py-1.5 rounded-xl bg-slate-950 border border-slate-800 flex items-center justify-between gap-2 text-xs"
+                        onClick={() => {
+                          const list: ZoomableCard[] = sessionHistory.map(s => ({
+                            ...s.card,
+                            finish: s.finish,
+                            quantity: s.quantity
+                          }));
+                          setZoomedCardsList(list);
+                          setZoomedScannedCard({
+                            ...entry.card,
+                            finish: entry.finish,
+                            quantity: entry.quantity
+                          });
+                        }}
+                        title="Click for blown-up card view"
+                        className="px-2.5 py-1.5 rounded-xl bg-slate-950 hover:bg-slate-900 border border-slate-800 hover:border-amber-500/40 flex items-center justify-between gap-2 text-xs cursor-zoom-in transition"
                       >
                         <div className="flex items-center gap-2 min-w-0">
                           {entry.card.image_small && (
@@ -1702,13 +1747,24 @@ export const CardScannerModal: React.FC<CardScannerModalProps> = ({
                         setCandidates(entry.candidates || [entry.card]);
                         setMatchConfidence(entry.confidence);
                         setQuantity(entry.quantity);
+                        const list: ZoomableCard[] = stagedCards.map(s => ({
+                          ...s.card,
+                          finish: s.finish,
+                          quantity: s.quantity
+                        }));
+                        setZoomedCardsList(list);
+                        setZoomedScannedCard({
+                          ...entry.card,
+                          finish: entry.finish,
+                          quantity: entry.quantity
+                        });
                       }}
-                      className={`snap-start shrink-0 w-[215px] sm:w-[235px] p-2 rounded-xl border flex items-center gap-2 transition cursor-pointer ${
+                      className={`snap-start shrink-0 w-[215px] sm:w-[235px] p-2 rounded-xl border flex items-center gap-2 transition cursor-zoom-in ${
                         isActive
                           ? 'bg-amber-500/15 border-amber-400 ring-1 ring-amber-400/50'
-                          : 'bg-slate-900 border-slate-800 hover:border-slate-600'
+                          : 'bg-slate-900 border-slate-800 hover:border-amber-400/60'
                       }`}
-                      title="Tap to inspect or change set/printing"
+                      title="Click for blown-up card view"
                     >
                       {entry.card.image_small ? (
                         <img
@@ -1836,6 +1892,34 @@ export const CardScannerModal: React.FC<CardScannerModalProps> = ({
           </div>
         )}
       </div>
+
+      {/* Blown-Up Card View Modal for Scanned Cards */}
+      {zoomedScannedCard && (
+        <CardZoomModal
+          card={zoomedScannedCard}
+          cardsList={zoomedCardsList}
+          onClose={() => setZoomedScannedCard(null)}
+          onSelectCard={next => {
+            setZoomedScannedCard(next);
+            const matchingStaged = stagedCards.find(s => s.card.scryfall_id === next.scryfall_id);
+            if (matchingStaged) {
+              setActiveStagedKey(matchingStaged.key);
+              setMatchedCard(matchingStaged.card);
+              setEditableQuery(matchingStaged.card.name);
+              setQuantity(matchingStaged.quantity);
+            }
+          }}
+          onOpenPrintingPicker={c => {
+            const matchingStaged = stagedCards.find(s => s.card.scryfall_id === c.scryfall_id);
+            if (matchingStaged) {
+              setActiveStagedKey(matchingStaged.key);
+              setMatchedCard(matchingStaged.card);
+            }
+            setZoomedScannedCard(null);
+            setShowPrintingPicker(true);
+          }}
+        />
+      )}
 
       {/* Printing / Set Switcher inside Scanner */}
       {showPrintingPicker && matchedCard && (

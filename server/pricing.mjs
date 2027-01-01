@@ -1054,6 +1054,412 @@ export async function syncCardKingdomPricelist() {
   return { syncedRecords: matchedCount, timestamp: new Date().toISOString() };
 }
 
+// =========================================================================
+// MOBILE CAMERA CARD SCANNER — OCR FUZZY MATCHING + SET/COLLECTOR LOCK-ON
+// =========================================================================
+let knownSetCodesCache = null;
+
+function getKnownSetCodes() {
+  if (knownSetCodesCache) return knownSetCodesCache;
+  const rows = db.prepare(`SELECT DISTINCT LOWER(set_code) as sc FROM cards_cache WHERE set_code IS NOT NULL AND set_code != ''`).all();
+  knownSetCodesCache = new Set(rows.map(r => r.sc).filter(Boolean));
+  return knownSetCodesCache;
+}
+
+const COLLECTOR_NOISE_CODES = new Set([
+  'en', 'jp', 'de', 'fr', 'it', 'es', 'pt', 'ru', 'ko', 'zhs', 'zht',
+  'tm', 'llc', 'wotc', 'the', 'and', 'for', 'mtg', 'pro', 'art', 'num', 'set'
+]);
+
+function parseCollectorText(rawCollector = '', explicitSetCode = '', explicitCollectorNumber = '') {
+  const knownSets = getKnownSetCodes();
+  const cleanRaw = String(rawCollector || '').replace(/[|•·★☆*©®™]/g, ' ').trim();
+
+  let setCode = String(explicitSetCode || '').trim().toLowerCase();
+  let collectorNumber = String(explicitCollectorNumber || '').trim();
+
+  if (!collectorNumber && cleanRaw) {
+    // Matches "0190/274", "410", "0025", "133a"
+    const fracMatch = cleanRaw.match(/\b0*(\d{1,4}[a-z]?)\s*\/\s*\d{2,4}\b/i);
+    if (fracMatch) {
+      collectorNumber = fracMatch[1].toLowerCase();
+    } else {
+      const numMatches = cleanRaw.match(/\b0*(\d{1,4}[a-z]?)\b/gi) || [];
+      // Pick the most plausible collector number (avoid years like 1993-2030)
+      for (const m of numMatches) {
+        const stripped = m.replace(/^0+(?=\d)/, '').toLowerCase();
+        const asInt = parseInt(stripped, 10);
+        if (asInt >= 1993 && asInt <= 2035) continue;
+        if (asInt > 0 && asInt <= 2500) {
+          collectorNumber = stripped;
+          break;
+        }
+      }
+    }
+  }
+
+  if (!setCode && cleanRaw) {
+    const tokens = cleanRaw.match(/\b[A-Za-z0-9]{3,5}\b/g) || [];
+    // Pass 1: exact match against known MTG set codes in SQLite cache
+    for (const tok of tokens) {
+      const low = tok.toLowerCase();
+      if (COLLECTOR_NOISE_CODES.has(low)) continue;
+      if (/^\d+$/.test(low)) continue;
+      if (knownSets.has(low)) {
+        setCode = low;
+        break;
+      }
+    }
+    // Pass 2: uppercase 3-letter set code appearing right before EN/JP/DE/FR/etc.
+    if (!setCode) {
+      const langNeighbor = cleanRaw.match(/\b([A-Z0-9]{3,4})\s+(?:EN|JP|DE|FR|IT|ES|PT)\b/);
+      if (langNeighbor && !COLLECTOR_NOISE_CODES.has(langNeighbor[1].toLowerCase()) && !/^\d+$/.test(langNeighbor[1])) {
+        setCode = langNeighbor[1].toLowerCase();
+      }
+    }
+  }
+
+  return { setCode, collectorNumber };
+}
+
+function cleanOcrTitle(raw = '') {
+  let s = String(raw || '')
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/[‘’`´]/g, "'")
+    .replace(/[“”]/g, '"')
+    .replace(/[—–]/g, '-')
+    .replace(/\|/g, 'l')
+    .replace(/\{[^}]*\}/g, ' ')
+    // Strip trailing mana cost symbols / digits / icons that bleed into the right edge of the title crop
+    .replace(/[\s©®™@#§¤°•·*+=<>[\]()]+$/g, '')
+    .replace(/\s+[0-9WUBRGCOQ@©®()]{1,5}$/g, '')
+    .replace(/^[^A-Za-z0-9']+/, '')
+    .replace(/[^A-Za-z0-9',\-!& /]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  // If multiple lines snuck in, prefer longest reasonable card-name-like segment
+  if (s.length > 52) {
+    s = s.slice(0, 52).trim();
+  }
+  return s;
+}
+
+function levenshteinBounded(a, b, maxDist = 6) {
+  const m = a.length;
+  const n = b.length;
+  if (Math.abs(m - n) > maxDist) return maxDist + 1;
+  if (m === 0) return n;
+  if (n === 0) return m;
+
+  let prev = new Array(n + 1);
+  let curr = new Array(n + 1);
+  for (let j = 0; j <= n; j++) prev[j] = j;
+
+  for (let i = 1; i <= m; i++) {
+    curr[0] = i;
+    let rowMin = curr[0];
+    const ca = a.charCodeAt(i - 1);
+    for (let j = 1; j <= n; j++) {
+      const cost = ca === b.charCodeAt(j - 1) ? 0 : 1;
+      const val = Math.min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost);
+      curr[j] = val;
+      if (val < rowMin) rowMin = val;
+    }
+    if (rowMin > maxDist) return maxDist + 1;
+    const tmp = prev;
+    prev = curr;
+    curr = tmp;
+  }
+  return prev[n];
+}
+
+function computeTitleSimilarity(queryLower, targetLower) {
+  if (!queryLower || !targetLower) return 0;
+  if (queryLower === targetLower) return 1.0;
+
+  const targetFront = targetLower.includes('//') ? targetLower.split('//')[0].trim() : targetLower;
+  if (queryLower === targetFront) return 0.99;
+
+  let best = 0;
+  if (targetLower.startsWith(queryLower) || targetFront.startsWith(queryLower)) {
+    const ratio = queryLower.length / Math.max(1, targetFront.length);
+    best = Math.max(best, 0.78 + ratio * 0.18);
+  }
+  if (queryLower.length >= 4 && (targetLower.includes(queryLower) || queryLower.includes(targetFront))) {
+    const ratio = Math.min(queryLower.length, targetFront.length) / Math.max(queryLower.length, targetFront.length);
+    best = Math.max(best, 0.72 + ratio * 0.2);
+  }
+
+  // Word-token overlap
+  const qWords = queryLower.split(/[^a-z0-9']+/).filter(w => w.length >= 2);
+  const tWords = targetFront.split(/[^a-z0-9']+/).filter(w => w.length >= 2);
+  if (qWords.length > 0 && tWords.length > 0) {
+    let matchedWeight = 0;
+    for (const qw of qWords) {
+      let wBest = 0;
+      for (const tw of tWords) {
+        if (qw === tw) {
+          wBest = 1;
+          break;
+        }
+        if (tw.startsWith(qw) || qw.startsWith(tw)) {
+          wBest = Math.max(wBest, 0.8);
+        } else if (Math.abs(qw.length - tw.length) <= 2 && qw.length >= 3) {
+          const d = levenshteinBounded(qw, tw, 2);
+          if (d <= 2) {
+            wBest = Math.max(wBest, 1 - d / Math.max(qw.length, tw.length));
+          }
+        }
+      }
+      matchedWeight += wBest;
+    }
+    const tokenScore = matchedWeight / Math.max(qWords.length, tWords.length);
+    best = Math.max(best, tokenScore * 0.93);
+  }
+
+  // Whole-string Levenshtein similarity
+  const maxLen = Math.max(queryLower.length, targetFront.length);
+  const maxAllowed = Math.min(6, Math.max(2, Math.floor(maxLen * 0.42)));
+  const dist = levenshteinBounded(queryLower, targetFront, maxAllowed);
+  if (dist <= maxAllowed) {
+    best = Math.max(best, 1 - dist / Math.max(1, maxLen));
+  }
+
+  return best;
+}
+
+async function lookupExactPrinting(setCode, collectorNumber) {
+  if (!setCode || !collectorNumber) return null;
+  const cleanSet = setCode.toLowerCase();
+  const rawNum = collectorNumber.toLowerCase();
+  const strippedNum = rawNum.replace(/^0+(?=\d)/, '');
+
+  const cached = db
+    .prepare(`
+      SELECT * FROM cards_cache
+      WHERE LOWER(set_code) = ? AND (LOWER(collector_number) = ? OR LOWER(collector_number) = ?)
+      LIMIT 1
+    `)
+    .get(cleanSet, rawNum, strippedNum);
+  if (cached) {
+    return hydrateCardRow(cached);
+  }
+
+  const url = `https://api.scryfall.com/cards/${encodeURIComponent(cleanSet)}/${encodeURIComponent(strippedNum)}`;
+  const res = await fetchScryfallWithRetry(url, {}, 0, 3500).catch(() => null);
+  if (res && res.ok) {
+    const raw = await res.json().catch(() => null);
+    if (raw && raw.id) {
+      const normalized = normalizeScryfallCard(raw);
+      batchUpsertCardsDeferred([normalized]);
+      return normalized;
+    }
+  }
+  return null;
+}
+
+async function tryGeminiVisionRead(imageBase64) {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey || !imageBase64) return null;
+  try {
+    const cleanedB64 = String(imageBase64).replace(/^data:image\/[a-zA-Z0-9+.-]+;base64,/, '');
+    const res = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+          ? AbortSignal.timeout(8000)
+          : undefined,
+        body: JSON.stringify({
+          contents: [
+            {
+              parts: [
+                {
+                  text: 'Identify the Magic: The Gathering card in this photo. Return ONLY valid JSON with keys: {"name": string, "set_code": string, "collector_number": string}. Leave set_code or collector_number empty string if not legible.'
+                },
+                {
+                  inline_data: {
+                    mime_type: 'image/jpeg',
+                    data: cleanedB64
+                  }
+                }
+              ]
+            }
+          ],
+          generationConfig: {
+            responseMimeType: 'application/json',
+            temperature: 0
+          }
+        })
+      }
+    );
+    if (!res.ok) return null;
+    const json = await res.json();
+    const txt = json?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+    const parsed = JSON.parse(txt);
+    if (parsed && typeof parsed.name === 'string' && parsed.name.trim()) {
+      return {
+        name: parsed.name.trim(),
+        set_code: String(parsed.set_code || '').trim().toLowerCase(),
+        collector_number: String(parsed.collector_number || '').trim()
+      };
+    }
+  } catch {
+    // Fall back silently to free built-in OCR matcher
+  }
+  return null;
+}
+
+/**
+ * Match a scanned MTG card using OCR title text, bottom-left collector info, and optional Gemini Vision boost.
+ */
+export async function matchCardFromOcr({
+  rawTitle = '',
+  rawCollector = '',
+  setCode: explicitSetCode = '',
+  collectorNumber: explicitCollectorNumber = '',
+  imageBase64 = ''
+} = {}) {
+  let cleanedTitle = cleanOcrTitle(rawTitle);
+  let { setCode, collectorNumber } = parseCollectorText(rawCollector, explicitSetCode, explicitCollectorNumber);
+  let matchSource = 'local_fuzzy';
+
+  // Optional Gemini Vision boost if server has GEMINI_API_KEY configured and photo was supplied
+  if (imageBase64 && process.env.GEMINI_API_KEY) {
+    const vision = await tryGeminiVisionRead(imageBase64);
+    if (vision?.name) {
+      cleanedTitle = vision.name;
+      if (vision.set_code) setCode = vision.set_code;
+      if (vision.collector_number) collectorNumber = vision.collector_number;
+      matchSource = 'gemini_vision';
+    }
+  }
+
+  const candidates = [];
+  const seenIds = new Set();
+  const pushCandidate = (card, score) => {
+    if (!card || !card.scryfall_id || seenIds.has(card.scryfall_id)) return;
+    seenIds.add(card.scryfall_id);
+    candidates.push({ card, score });
+  };
+
+  // Stage 1: Direct exact printing hit if both Set Code and Collector # were recognized
+  if (setCode && collectorNumber) {
+    const exactPrint = await lookupExactPrinting(setCode, collectorNumber);
+    if (exactPrint) {
+      const titleSim = cleanedTitle
+        ? computeTitleSimilarity(cleanedTitle.toLowerCase(), String(exactPrint.name || '').toLowerCase())
+        : 0.9;
+      // Trust exact set+collector hit if no title was read OR title doesn't completely contradict it
+      if (!cleanedTitle || titleSim >= 0.35 || matchSource === 'gemini_vision') {
+        pushCandidate(exactPrint, 0.99);
+        matchSource = matchSource === 'gemini_vision' ? 'gemini_vision_exact' : 'collector_exact';
+      }
+    }
+  }
+
+  // Stage 2: Fast in-memory fuzzy match against local SQLite catalog (13k+ cards in <4ms)
+  const qLower = cleanedTitle.toLowerCase();
+  if (qLower.length >= 2) {
+    const catalog = ensureLocalCatalogLoaded();
+    const scoredLocal = [];
+    for (const entry of catalog) {
+      const sim = computeTitleSimilarity(qLower, entry.lowerName);
+      if (sim >= 0.48) {
+        const setBonus = setCode && String(entry.card.set_code || '').toLowerCase() === setCode ? 0.06 : 0;
+        scoredLocal.push({ card: entry.card, score: Math.min(0.98, sim + setBonus) });
+      }
+    }
+    scoredLocal.sort((a, b) => b.score - a.score);
+    for (const item of scoredLocal.slice(0, 8)) {
+      pushCandidate(item.card, item.score);
+    }
+  }
+
+  // Stage 3: Live Scryfall fuzzy lookup if best score is below high confidence or we need an exact set printing
+  const topScoreSoFar = candidates.length > 0 ? candidates[0].score : 0;
+  if (cleanedTitle.length >= 3 && (topScoreSoFar < 0.88 || (setCode && matchSource !== 'collector_exact'))) {
+    const fuzzyParams = new URLSearchParams({ fuzzy: cleanedTitle });
+    if (setCode) fuzzyParams.set('set', setCode);
+    const fuzzyRes = await fetchScryfallWithRetry(
+      `https://api.scryfall.com/cards/named?${fuzzyParams.toString()}`,
+      {},
+      0,
+      3500
+    ).catch(() => null);
+
+    if (fuzzyRes && fuzzyRes.ok) {
+      const raw = await fuzzyRes.json().catch(() => null);
+      if (raw && raw.id) {
+        const norm = normalizeScryfallCard(raw);
+        batchUpsertCardsDeferred([norm]);
+        const sim = Math.max(0.89, computeTitleSimilarity(qLower, norm.name.toLowerCase()));
+        pushCandidate(norm, setCode && norm.set_code.toLowerCase() === setCode ? 0.97 : sim);
+        if (matchSource === 'local_fuzzy') matchSource = 'scryfall_fuzzy';
+      }
+    } else if (setCode) {
+      // Retry without set restriction in case OCR misread the set code
+      const retryRes = await fetchScryfallWithRetry(
+        `https://api.scryfall.com/cards/named?fuzzy=${encodeURIComponent(cleanedTitle)}`,
+        {},
+        0,
+        3500
+      ).catch(() => null);
+      if (retryRes && retryRes.ok) {
+        const raw = await retryRes.json().catch(() => null);
+        if (raw && raw.id) {
+          const norm = normalizeScryfallCard(raw);
+          batchUpsertCardsDeferred([norm]);
+          const sim = Math.max(0.87, computeTitleSimilarity(qLower, norm.name.toLowerCase()));
+          pushCandidate(norm, sim);
+          if (matchSource === 'local_fuzzy') matchSource = 'scryfall_fuzzy';
+        }
+      }
+    }
+
+    // If still sparse candidates, run a live Scryfall search for the cleaned words
+    if (candidates.length < 3 && cleanedTitle.length >= 3) {
+      const live = await searchScryfallCards(cleanedTitle, 1, 6, { localOnly: false }).catch(() => null);
+      if (live && Array.isArray(live.data)) {
+        for (const c of live.data) {
+          const sim = computeTitleSimilarity(qLower, String(c.name || '').toLowerCase());
+          pushCandidate(c, Math.max(0.55, sim));
+        }
+      }
+    }
+  }
+
+  candidates.sort((a, b) => b.score - a.score);
+
+  // Stage 4: If we matched a card name AND have a valid setCode, lock onto that set's printing in cache if available
+  if (candidates.length > 0 && setCode && String(candidates[0].card.set_code || '').toLowerCase() !== setCode) {
+    const matchedName = candidates[0].card.name;
+    const sameSetRow = db
+      .prepare(`SELECT * FROM cards_cache WHERE LOWER(name) = LOWER(?) AND LOWER(set_code) = ? LIMIT 1`)
+      .get(matchedName, setCode);
+    if (sameSetRow) {
+      const hydrated = hydrateCardRow(sameSetRow);
+      candidates[0] = { card: hydrated, score: Math.min(0.99, candidates[0].score + 0.04) };
+    }
+  }
+
+  const finalList = candidates.slice(0, 6).map(x => x.card);
+  const confidence = candidates.length > 0 ? Math.round(candidates[0].score * 100) : 0;
+
+  return {
+    bestMatch: finalList[0] || null,
+    candidates: finalList,
+    cleanedTitle,
+    detectedSetCode: setCode ? setCode.toUpperCase() : '',
+    detectedCollectorNumber: collectorNumber || '',
+    confidence,
+    matchSource,
+    visionEnabled: Boolean(process.env.GEMINI_API_KEY)
+  };
+}
+
 const parsedCardJsonCache = new Map();
 const MAX_PARSED_CARD_JSON_CACHE = 15000;
 

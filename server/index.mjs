@@ -14,7 +14,8 @@ import {
   syncCardKingdomPricelist,
   hydrateCardRow,
   importProgressState,
-  cleanCardNameForLookup
+  cleanCardNameForLookup,
+  matchCardFromOcr
 } from './pricing.mjs';
 import {
   analyzeAndValidateDeck,
@@ -478,9 +479,9 @@ function getSecurityHeaders(isPublic = false) {
     'X-Content-Type-Options': 'nosniff',
     'X-Frame-Options': 'SAMEORIGIN',
     'Referrer-Policy': 'strict-origin-when-cross-origin',
-    'Permissions-Policy': 'camera=(), microphone=(), geolocation=(), payment=()',
+    'Permissions-Policy': 'camera=(self), microphone=(), geolocation=(), payment=()',
     'Content-Security-Policy':
-      "default-src 'self'; img-src 'self' data: https://*.scryfall.io https://*.scryfall.com https://api.qrserver.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; script-src 'self' 'unsafe-inline'; connect-src 'self' https://api.scryfall.com; frame-ancestors 'self';"
+      "default-src 'self'; img-src 'self' data: blob: https://*.scryfall.io https://*.scryfall.com https://api.qrserver.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' https://cdn.jsdelivr.net blob:; worker-src 'self' blob:; connect-src 'self' https://api.scryfall.com https://cdn.jsdelivr.net data: blob:; frame-ancestors 'self';"
   };
   if (isPublic) {
     headers['Strict-Transport-Security'] = 'max-age=31536000; includeSubDomains';
@@ -2311,6 +2312,25 @@ async function handleApi(req, res, url) {
       if (!name) return sendJson(res, 400, { error: 'Card name is required' });
       const printings = await getCardPrintings(name);
       return sendJson(res, 200, { data: printings });
+    }
+
+    // 6b. POST /api/scryfall/ocr-match (Mobile Camera Card Scanner fuzzy matcher + optional AI Vision)
+    if (pathname === '/api/scryfall/ocr-match' && method === 'POST') {
+      const body = await readJsonBody(req);
+      const result = await matchCardFromOcr({
+        rawTitle: body.rawTitle || '',
+        rawCollector: body.rawCollector || '',
+        setCode: body.setCode || '',
+        collectorNumber: body.collectorNumber || '',
+        imageBase64: body.imageBase64 || ''
+      });
+      const ownedMap = getCachedOwnedMap(userId);
+      const enrichOwned = c => (c ? { ...c, owned_qty: ownedMap.get(String(c.name || '').toLowerCase()) || 0 } : null);
+      return sendJson(res, 200, {
+        ...result,
+        bestMatch: enrichOwned(result.bestMatch),
+        candidates: (result.candidates || []).map(enrichOwned).filter(Boolean)
+      });
     }
 
     // 7. POST /api/prices/refresh

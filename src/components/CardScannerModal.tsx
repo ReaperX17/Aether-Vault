@@ -1,0 +1,1339 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Camera,
+  X,
+  Zap,
+  ZapOff,
+  RefreshCw,
+  Upload,
+  Check,
+  Loader2,
+  Plus,
+  Minus,
+  Sparkles,
+  Undo2,
+  Search,
+  Layers,
+  ScanLine,
+  AlertCircle
+} from 'lucide-react';
+import { ConditionType, FinishType, InventoryItem, MtgCard } from '../types';
+import { DualPriceBadge, formatUsd } from './PriceBadge';
+import { RarityBadge } from './RarityBadge';
+import { GameChangerBadge } from './GameChangerBadge';
+import { PrintingPickerModal } from './PrintingPickerModal';
+
+interface CardScannerModalProps {
+  isOpen: boolean;
+  onClose: () => void;
+  locations: string[];
+  defaultLocation?: string;
+  onCardAddedToInventory: (nextItems?: InventoryItem[]) => Promise<void> | void;
+}
+
+interface ScannedSessionEntry {
+  key: string;
+  inventoryId?: number;
+  card: MtgCard;
+  quantity: number;
+  finish: FinishType;
+  condition: ConditionType;
+  location: string;
+  unitTcg: number;
+}
+
+interface OcrMatchResponse {
+  bestMatch: MtgCard | null;
+  candidates: MtgCard[];
+  cleanedTitle: string;
+  detectedSetCode: string;
+  detectedCollectorNumber: string;
+  confidence: number;
+  matchSource: string;
+  visionEnabled?: boolean;
+}
+
+/**
+ * Preprocess a cropped card canvas region for crisp OCR:
+ * - Convert to luminance grayscale
+ * - Auto-invert dark-background crops (e.g. white text on black MTG collector border!)
+ * - Apply percentile contrast stretch so glare/shadows don't wash out letters
+ */
+function preprocessCanvasForOcr(
+  source: HTMLCanvasElement | HTMLVideoElement | HTMLImageElement,
+  sx: number,
+  sy: number,
+  sw: number,
+  sh: number,
+  targetWidth: number,
+  autoInvertDarkBg = true
+): HTMLCanvasElement {
+  const safeSw = Math.max(4, Math.round(sw));
+  const safeSh = Math.max(4, Math.round(sh));
+  const scale = Math.max(1, targetWidth / safeSw);
+  const outW = Math.round(safeSw * scale);
+  const outH = Math.round(safeSh * scale);
+
+  const canvas = document.createElement('canvas');
+  canvas.width = outW;
+  canvas.height = outH;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) return canvas;
+
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(source, sx, sy, safeSw, safeSh, 0, 0, outW, outH);
+
+  const imgData = ctx.getImageData(0, 0, outW, outH);
+  const data = imgData.data;
+  const pixelCount = outW * outH;
+  const lum = new Uint8Array(pixelCount);
+  const hist = new Uint32Array(256);
+
+  let lumSum = 0;
+  for (let i = 0, p = 0; i < data.length; i += 4, p++) {
+    const g = Math.round(0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2]);
+    lum[p] = g;
+    hist[g]++;
+    lumSum += g;
+  }
+
+  const avgLum = lumSum / Math.max(1, pixelCount);
+  const shouldInvert = autoInvertDarkBg && avgLum < 112;
+
+  // Compute 4th and 96th percentile bounds for robust contrast stretching
+  let lowBound = 0;
+  let highBound = 255;
+  let acc = 0;
+  const lowTarget = pixelCount * 0.04;
+  const highTarget = pixelCount * 0.96;
+  for (let v = 0; v < 256; v++) {
+    acc += hist[v];
+    if (acc >= lowTarget && lowBound === 0) lowBound = v;
+    if (acc >= highTarget) {
+      highBound = v;
+      break;
+    }
+  }
+  const range = Math.max(16, highBound - lowBound);
+
+  for (let i = 0, p = 0; i < data.length; i += 4, p++) {
+    let v = ((lum[p] - lowBound) * 255) / range;
+    if (v < 0) v = 0;
+    else if (v > 255) v = 255;
+    if (shouldInvert) v = 255 - v;
+    // Gentle S-curve boost to sharpen text edges without destroying thin serifs
+    v = v < 128 ? v * 0.88 : Math.min(255, 128 + (v - 128) * 1.15);
+    const rounded = Math.round(v);
+    data[i] = rounded;
+    data[i + 1] = rounded;
+    data[i + 2] = rounded;
+    data[i + 3] = 255;
+  }
+
+  ctx.putImageData(imgData, 0, 0);
+  return canvas;
+}
+
+/**
+ * Compute the exact native source rectangle of the visible alignment card frame on an `object-cover` video element.
+ */
+function computeCardFrameInVideo(video: HTMLVideoElement, frameEl: HTMLElement | null) {
+  const vw = video.videoWidth || 1280;
+  const vh = video.videoHeight || 720;
+
+  if (!frameEl) {
+    // Fallback: centered 63:88 card occupying ~72% of video height
+    const cardH = vh * 0.72;
+    const cardW = cardH * (63 / 88);
+    return {
+      x: Math.max(0, (vw - cardW) / 2),
+      y: Math.max(0, (vh - cardH) / 2),
+      w: Math.min(vw, cardW),
+      h: Math.min(vh, cardH)
+    };
+  }
+
+  const videoRect = video.getBoundingClientRect();
+  const frameRect = frameEl.getBoundingClientRect();
+  if (videoRect.width <= 0 || videoRect.height <= 0) {
+    const cardH = vh * 0.72;
+    const cardW = cardH * (63 / 88);
+    return { x: (vw - cardW) / 2, y: (vh - cardH) / 2, w: cardW, h: cardH };
+  }
+
+  // `object-cover` scales the video uniformly so it fills the container, cropping the excess dimension
+  const scale = Math.max(videoRect.width / vw, videoRect.height / vh);
+  const renderedW = vw * scale;
+  const renderedH = vh * scale;
+  const offsetX = (renderedW - videoRect.width) / 2;
+  const offsetY = (renderedH - videoRect.height) / 2;
+
+  const relX = frameRect.left - videoRect.left;
+  const relY = frameRect.top - videoRect.top;
+
+  const sx = Math.max(0, (relX + offsetX) / scale);
+  const sy = Math.max(0, (relY + offsetY) / scale);
+  const sw = Math.min(vw - sx, frameRect.width / scale);
+  const sh = Math.min(vh - sy, frameRect.height / scale);
+
+  return { x: sx, y: sy, w: sw, h: sh };
+}
+
+function getCardUnitTcgPrice(card: MtgCard, finish: FinishType): number {
+  if (finish === 'etched') {
+    return Number(card.tcg_usd_etched ?? card.tcg_usd_foil ?? card.tcg_usd ?? 0);
+  }
+  if (finish === 'foil') {
+    return Number(card.tcg_usd_foil ?? card.tcg_usd ?? 0);
+  }
+  return Number(card.tcg_usd ?? card.tcg_usd_foil ?? 0);
+}
+
+export const CardScannerModal: React.FC<CardScannerModalProps> = ({
+  isOpen,
+  onClose,
+  locations,
+  defaultLocation = 'Main Binder',
+  onCardAddedToInventory
+}) => {
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const cardFrameRef = useRef<HTMLDivElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const ocrWorkerRef = useRef<any>(null);
+  const ocrLoadingPromiseRef = useRef<Promise<any> | null>(null);
+  const prevSamplePixelsRef = useRef<Uint8ClampedArray | null>(null);
+  const steadyTicksRef = useRef<number>(0);
+  const motionSinceLastScanRef = useRef<boolean>(true);
+  const lastAutoScanAtRef = useRef<number>(0);
+  const scanningRef = useRef<boolean>(false);
+
+  // Camera state
+  const [facingMode, setFacingMode] = useState<'environment' | 'user'>('environment');
+  const [cameraReady, setCameraReady] = useState(false);
+  const [cameraError, setCameraError] = useState<string | null>(null);
+  const [torchSupported, setTorchSupported] = useState(false);
+  const [torchOn, setTorchOn] = useState(false);
+  const [autoScanEnabled, setAutoScanEnabled] = useState(false);
+  const [autoAddEnabled, setAutoAddEnabled] = useState(false);
+
+  // OCR & scanning state
+  const [ocrStatus, setOcrStatus] = useState<'idle' | 'loading_engine' | 'ready' | 'error'>('idle');
+  const [scanning, setScanning] = useState(false);
+  const [scanPulse, setScanPulse] = useState(false);
+  const [lastPreviewThumb, setLastPreviewThumb] = useState<string | null>(null);
+  const [ocrRawText, setOcrRawText] = useState('');
+  const [editableQuery, setEditableQuery] = useState('');
+  const [detectedSetInfo, setDetectedSetInfo] = useState<{ setCode: string; collectorNumber: string }>({
+    setCode: '',
+    collectorNumber: ''
+  });
+  const [matchConfidence, setMatchConfidence] = useState<number>(0);
+  const [matchSource, setMatchSource] = useState<string>('');
+  const [matchedCard, setMatchedCard] = useState<MtgCard | null>(null);
+  const [candidates, setCandidates] = useState<MtgCard[]>([]);
+  const [scanMessage, setScanMessage] = useState<string | null>(null);
+  const [manualSearching, setManualSearching] = useState(false);
+
+  // Sticky session collection settings
+  const [location, setLocation] = useState<string>(defaultLocation || 'Main Binder');
+  const [finish, setFinish] = useState<FinishType>('nonfoil');
+  const [condition, setCondition] = useState<ConditionType>('NM');
+  const [quantity, setQuantity] = useState<number>(1);
+  const [addingCard, setAddingCard] = useState<boolean>(false);
+  const [justAddedToast, setJustAddedToast] = useState<string | null>(null);
+  const [showPrintingPicker, setShowPrintingPicker] = useState<boolean>(false);
+
+  // Session scan log
+  const [sessionHistory, setSessionHistory] = useState<ScannedSessionEntry[]>([]);
+
+  const allLocations = useMemo(
+    () =>
+      Array.from(
+        new Set([
+          'Main Binder',
+          'Staples Binder',
+          'Trade Binder',
+          'Commander Box',
+          'Lands Binder',
+          ...locations.filter(Boolean)
+        ])
+      ),
+    [locations]
+  );
+
+  useEffect(() => {
+    if (defaultLocation && defaultLocation !== 'ALL') {
+      setLocation(defaultLocation);
+    }
+  }, [defaultLocation]);
+
+  // Escape key closes modal (unless printing picker is open)
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !showPrintingPicker) {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, showPrintingPicker, onClose]);
+
+  // Lazy-initialize a single warm Tesseract.js English OCR worker for fast repeat scans
+  const ensureOcrWorker = useCallback(async () => {
+    if (ocrWorkerRef.current) return ocrWorkerRef.current;
+    if (ocrLoadingPromiseRef.current) return ocrLoadingPromiseRef.current;
+
+    setOcrStatus('loading_engine');
+    const promise = (async () => {
+      try {
+        const Tesseract = await import('tesseract.js');
+        const worker = await Tesseract.createWorker('eng');
+        ocrWorkerRef.current = worker;
+        setOcrStatus('ready');
+        return worker;
+      } catch (err) {
+        console.error('Failed to initialize OCR engine:', err);
+        setOcrStatus('error');
+        throw err;
+      } finally {
+        ocrLoadingPromiseRef.current = null;
+      }
+    })();
+
+    ocrLoadingPromiseRef.current = promise;
+    return promise;
+  }, []);
+
+  // Pre-warm OCR worker as soon as modal opens
+  useEffect(() => {
+    if (!isOpen) return;
+    void ensureOcrWorker().catch(() => {});
+  }, [isOpen, ensureOcrWorker]);
+
+  // Clean up OCR worker when modal unmounts
+  useEffect(() => {
+    return () => {
+      if (ocrWorkerRef.current) {
+        void ocrWorkerRef.current.terminate().catch(() => {});
+        ocrWorkerRef.current = null;
+      }
+    };
+  }, []);
+
+  // Start / stop live phone rear camera
+  const stopCamera = useCallback(() => {
+    if (streamRef.current) {
+      for (const track of streamRef.current.getTracks()) {
+        try {
+          track.stop();
+        } catch {
+          // ignore
+        }
+      }
+      streamRef.current = null;
+    }
+    if (videoRef.current) {
+      videoRef.current.srcObject = null;
+    }
+    setCameraReady(false);
+    setTorchOn(false);
+    setTorchSupported(false);
+  }, []);
+
+  const startCamera = useCallback(async () => {
+    stopCamera();
+    setCameraError(null);
+
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      setCameraError(
+        'Live camera stream requires HTTPS (aether-vault.com / localhost). You can still tap "Take Photo / Upload" below to scan with your phone camera!'
+      );
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: {
+          facingMode: { ideal: facingMode },
+          width: { ideal: 1920 },
+          height: { ideal: 1080 }
+        },
+        audio: false
+      });
+
+      streamRef.current = stream;
+      const track = stream.getVideoTracks()[0];
+      if (track) {
+        try {
+          const caps = (track.getCapabilities ? track.getCapabilities() : {}) as any;
+          setTorchSupported(Boolean(caps && caps.torch));
+        } catch {
+          setTorchSupported(false);
+        }
+      }
+
+      if (videoRef.current) {
+        videoRef.current.srcObject = stream;
+        await videoRef.current.play().catch(() => {});
+        setCameraReady(true);
+      }
+    } catch (err: any) {
+      const name = err?.name || '';
+      if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
+        setCameraError(
+          'Camera permission was denied. Allow camera access in your browser settings, or tap "Take Photo / Upload" below.'
+        );
+      } else if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+        setCameraError(
+          'No camera detected on this device. Tap "Take Photo / Upload" below to scan a card photo.'
+        );
+      } else {
+        setCameraError(
+          `Could not start live camera (${err?.message || 'unavailable'}). Tap "Take Photo / Upload" below to use your phone camera.`
+        );
+      }
+    }
+  }, [facingMode, stopCamera]);
+
+  useEffect(() => {
+    if (!isOpen) {
+      stopCamera();
+      return;
+    }
+    void startCamera();
+    return () => {
+      stopCamera();
+    };
+  }, [isOpen, startCamera, stopCamera]);
+
+  const toggleTorch = async () => {
+    const track = streamRef.current?.getVideoTracks()[0];
+    if (!track || !torchSupported) return;
+    const next = !torchOn;
+    try {
+      await track.applyConstraints({ advanced: [{ torch: next }] as any });
+      setTorchOn(next);
+    } catch {
+      setTorchSupported(false);
+    }
+  };
+
+  // Add matched card into Vault inventory
+  const addCardToVault = useCallback(
+    async (cardToAdd: MtgCard, qtyOverride?: number) => {
+      if (!cardToAdd || addingCard) return;
+      const finalQty = Math.max(1, qtyOverride ?? quantity);
+      setAddingCard(true);
+      try {
+        const res = await fetch('/api/inventory', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            card: cardToAdd,
+            quantity: finalQty,
+            finish,
+            condition,
+            location
+          })
+        });
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status}`);
+        }
+        const json = await res.json();
+        const nextItems: InventoryItem[] = json.items || [];
+        const insertedItem = nextItems.find(
+          i => i.scryfall_id === cardToAdd.scryfall_id && i.location === location && i.finish === finish
+        ) || nextItems[0];
+
+        if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+          navigator.vibrate(35);
+        }
+
+        const unitTcg = getCardUnitTcgPrice(cardToAdd, finish);
+        setSessionHistory(prev => [
+          {
+            key: `${cardToAdd.scryfall_id}-${Date.now()}`,
+            inventoryId: insertedItem?.id,
+            card: cardToAdd,
+            quantity: finalQty,
+            finish,
+            condition,
+            location,
+            unitTcg
+          },
+          ...prev
+        ]);
+
+        setJustAddedToast(`✓ Added ${finalQty}x ${cardToAdd.name} (${cardToAdd.set_code.toUpperCase()}) to ${location}`);
+        setTimeout(() => {
+          setJustAddedToast(prev => (prev && prev.includes(cardToAdd.name) ? null : prev));
+        }, 2600);
+
+        setQuantity(1);
+        motionSinceLastScanRef.current = false;
+        await onCardAddedToInventory(nextItems);
+      } catch (err: any) {
+        setScanMessage(`Could not add card: ${err?.message || 'network error'}`);
+      } finally {
+        setAddingCard(false);
+      }
+    },
+    [addingCard, quantity, finish, condition, location, onCardAddedToInventory]
+  );
+
+  // Undo the most recently scanned entry in this session
+  const handleUndoLastScan = async () => {
+    const last = sessionHistory[0];
+    if (!last || !last.inventoryId) return;
+    try {
+      const res = await fetch(`/api/inventory/${last.inventoryId}`, { method: 'DELETE' });
+      if (res.ok) {
+        const json = await res.json();
+        setSessionHistory(prev => prev.slice(1));
+        setJustAddedToast(`Undid ${last.card.name}`);
+        await onCardAddedToInventory(json.items || []);
+      }
+    } catch {
+      // ignore
+    }
+  };
+
+  // Run OCR + backend fuzzy match on a cropped card region from either live video or an uploaded image
+  const processCardRegion = useCallback(
+    async (
+      source: HTMLVideoElement | HTMLImageElement,
+      cardBox: { x: number; y: number; w: number; h: number }
+    ) => {
+      if (scanningRef.current) return;
+      scanningRef.current = true;
+      setScanning(true);
+      setScanPulse(true);
+      setTimeout(() => setScanPulse(false), 320);
+      setScanMessage(null);
+
+      try {
+        // Save a quick thumbnail of the scanned card for user feedback
+        const thumbCanvas = document.createElement('canvas');
+        thumbCanvas.width = 252;
+        thumbCanvas.height = 352;
+        const thumbCtx = thumbCanvas.getContext('2d');
+        let cardJpegB64 = '';
+        if (thumbCtx) {
+          thumbCtx.drawImage(source, cardBox.x, cardBox.y, cardBox.w, cardBox.h, 0, 0, 252, 352);
+          cardJpegB64 = thumbCanvas.toDataURL('image/jpeg', 0.82);
+          setLastPreviewThumb(cardJpegB64);
+        }
+
+        // Crop 1: Title Bar (top ~4.5%..15.5%, left 5%..80% — avoids mana symbols on right)
+        const titleCanvas = preprocessCanvasForOcr(
+          source,
+          cardBox.x + cardBox.w * 0.05,
+          cardBox.y + cardBox.h * 0.042,
+          cardBox.w * 0.76,
+          cardBox.h * 0.115,
+          760,
+          true
+        );
+
+        // Crop 2: Bottom-left Collector Info (set code + collector number, auto-inverts white-on-black!)
+        const collectorCanvas = preprocessCanvasForOcr(
+          source,
+          cardBox.x + cardBox.w * 0.03,
+          cardBox.y + cardBox.h * 0.885,
+          cardBox.w * 0.48,
+          cardBox.h * 0.105,
+          560,
+          true
+        );
+
+        let rawTitle = '';
+        let rawCollector = '';
+
+        try {
+          const worker = await ensureOcrWorker();
+          // Single-line mode for card title bar
+          await worker.setParameters({
+            tessedit_pageseg_mode: '7' as any
+          });
+          const titleRes = await worker.recognize(titleCanvas);
+          rawTitle = (titleRes?.data?.text || '').trim();
+
+          // Sparse block mode for bottom-left collector info (set code + collector #)
+          await worker.setParameters({
+            tessedit_pageseg_mode: '6' as any
+          });
+          const colRes = await worker.recognize(collectorCanvas);
+          rawCollector = (colRes?.data?.text || '').trim();
+        } catch (ocrErr) {
+          console.warn('Local OCR pass failed, falling back to server match:', ocrErr);
+        }
+
+        setOcrRawText(rawTitle);
+
+        // Match against local 13k+ catalog + Scryfall fuzzy + optional server Vision
+        const res = await fetch('/api/scryfall/ocr-match', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            rawTitle,
+            rawCollector,
+            imageBase64: cardJpegB64
+          })
+        });
+
+        if (!res.ok) {
+          throw new Error(`Match failed (HTTP ${res.status})`);
+        }
+
+        const data: OcrMatchResponse = await res.json();
+        setEditableQuery(data.cleanedTitle || rawTitle);
+        setDetectedSetInfo({
+          setCode: data.detectedSetCode || '',
+          collectorNumber: data.detectedCollectorNumber || ''
+        });
+        setMatchConfidence(data.confidence || 0);
+        setMatchSource(data.matchSource || '');
+        setCandidates(data.candidates || []);
+        setMatchedCard(data.bestMatch || null);
+        setQuantity(1);
+
+        if (!data.bestMatch) {
+          setScanMessage(
+            rawTitle
+              ? `Read "${data.cleanedTitle || rawTitle}" — couldn't lock onto a card. Tilt slightly to reduce glare or edit the name below.`
+              : 'Could not read card title clearly. Line up the card name inside the top amber bar and hold steady.'
+          );
+        } else {
+          if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+            navigator.vibrate(20);
+          }
+          if (autoAddEnabled && (data.confidence || 0) >= 86) {
+            await addCardToVault(data.bestMatch, 1);
+          }
+        }
+      } catch (err: any) {
+        setScanMessage(err?.message || 'Scan failed — please try again.');
+      } finally {
+        scanningRef.current = false;
+        setScanning(false);
+        lastAutoScanAtRef.current = Date.now();
+      }
+    },
+    [ensureOcrWorker, autoAddEnabled, addCardToVault]
+  );
+
+  // Trigger scan from the live video viewfinder
+  const handleScanLiveFrame = useCallback(() => {
+    const video = videoRef.current;
+    if (!video || !cameraReady || video.readyState < 2) return;
+    const box = computeCardFrameInVideo(video, cardFrameRef.current);
+    void processCardRegion(video, box);
+  }, [cameraReady, processCardRegion]);
+
+  // Hands-free Auto-Scan loop: detects when a new card enters the frame and settles steady
+  useEffect(() => {
+    if (!isOpen || !cameraReady || !autoScanEnabled) {
+      prevSamplePixelsRef.current = null;
+      steadyTicksRef.current = 0;
+      return;
+    }
+
+    const sampleCanvas = document.createElement('canvas');
+    sampleCanvas.width = 48;
+    sampleCanvas.height = 64;
+    const sampleCtx = sampleCanvas.getContext('2d', { willReadFrequently: true });
+
+    const interval = setInterval(() => {
+      const video = videoRef.current;
+      if (!video || !sampleCtx || video.readyState < 2 || scanningRef.current) return;
+
+      const box = computeCardFrameInVideo(video, cardFrameRef.current);
+      sampleCtx.drawImage(video, box.x, box.y, box.w, box.h, 0, 0, 48, 64);
+      const curr = sampleCtx.getImageData(0, 0, 48, 64).data;
+      const prev = prevSamplePixelsRef.current;
+
+      if (prev && prev.length === curr.length) {
+        let diffSum = 0;
+        const count = curr.length / 4;
+        for (let i = 0; i < curr.length; i += 4) {
+          diffSum +=
+            (Math.abs(curr[i] - prev[i]) +
+              Math.abs(curr[i + 1] - prev[i + 1]) +
+              Math.abs(curr[i + 2] - prev[i + 2])) /
+            3;
+        }
+        const meanDelta = diffSum / count;
+
+        if (meanDelta > 14) {
+          // Card moved or swapped!
+          motionSinceLastScanRef.current = true;
+          steadyTicksRef.current = 0;
+        } else if (meanDelta < 6.5) {
+          steadyTicksRef.current += 1;
+          const cooledDown = Date.now() - lastAutoScanAtRef.current > 2400;
+          if (motionSinceLastScanRef.current && steadyTicksRef.current >= 2 && cooledDown) {
+            motionSinceLastScanRef.current = false;
+            steadyTicksRef.current = 0;
+            void processCardRegion(video, box);
+          }
+        }
+      }
+
+      prevSamplePixelsRef.current = new Uint8ClampedArray(curr);
+    }, 380);
+
+    return () => clearInterval(interval);
+  }, [isOpen, cameraReady, autoScanEnabled, processCardRegion]);
+
+  // Fallback: handle native phone camera capture or photo library upload
+  const handleFilePhotoSelected = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      // Assume full card fills ~88% of centered portrait photo (or best centered 63:88 card box)
+      const iw = img.naturalWidth || img.width;
+      const ih = img.naturalHeight || img.height;
+      let cw = iw * 0.9;
+      let ch = cw * (88 / 63);
+      if (ch > ih * 0.92) {
+        ch = ih * 0.92;
+        cw = ch * (63 / 88);
+      }
+      const box = {
+        x: Math.max(0, (iw - cw) / 2),
+        y: Math.max(0, (ih - ch) / 2),
+        w: Math.min(iw, cw),
+        h: Math.min(ih, ch)
+      };
+      void processCardRegion(img, box).finally(() => URL.revokeObjectURL(url));
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      setScanMessage('Could not load that image file.');
+    };
+    img.src = url;
+  };
+
+  // Manual quick-fix search when user edits the recognized OCR name
+  const handleManualQueryMatch = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    const q = editableQuery.trim();
+    if (q.length < 2) return;
+    setManualSearching(true);
+    setScanMessage(null);
+    try {
+      const res = await fetch('/api/scryfall/ocr-match', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          rawTitle: q,
+          setCode: detectedSetInfo.setCode,
+          collectorNumber: detectedSetInfo.collectorNumber
+        })
+      });
+      if (res.ok) {
+        const data: OcrMatchResponse = await res.json();
+        setCandidates(data.candidates || []);
+        setMatchedCard(data.bestMatch || null);
+        setMatchConfidence(data.confidence || 0);
+        setMatchSource(data.matchSource || 'manual');
+        if (!data.bestMatch) {
+          setScanMessage(`No card found matching "${q}".`);
+        }
+      }
+    } catch {
+      setScanMessage('Search failed — check connection.');
+    } finally {
+      setManualSearching(false);
+    }
+  };
+
+  const sessionStats = useMemo(() => {
+    const totalCards = sessionHistory.reduce((s, item) => s + item.quantity, 0);
+    const totalTcg =
+      Math.round(sessionHistory.reduce((s, item) => s + item.unitTcg * item.quantity, 0) * 100) / 100;
+    return { totalCards, totalTcg };
+  }, [sessionHistory]);
+
+  if (!isOpen) return null;
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/92 backdrop-blur-sm sm:p-4">
+      <div className="bg-slate-900 border-0 sm:border sm:border-slate-700/80 sm:rounded-2xl w-full h-full sm:h-[92vh] sm:max-w-5xl flex flex-col shadow-2xl overflow-hidden">
+        {/* Top Bar */}
+        <div className="flex items-center justify-between gap-2 px-4 py-3 bg-slate-950/90 border-b border-slate-800 shrink-0">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="p-2 rounded-xl bg-amber-500/15 border border-amber-500/40 text-amber-400 shrink-0">
+              <Camera className="w-4 h-4" />
+            </div>
+            <div className="min-w-0">
+              <h3 className="text-sm sm:text-base font-black text-slate-100 flex items-center gap-2 truncate">
+                <span>Card Camera Scanner</span>
+                {ocrStatus === 'loading_engine' && (
+                  <span className="px-2 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/35 text-amber-300 text-[10px] font-bold inline-flex items-center gap-1">
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                    Loading OCR...
+                  </span>
+                )}
+                {ocrStatus === 'ready' && (
+                  <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 text-[10px] font-bold hidden sm:inline-flex items-center gap-1">
+                    <Sparkles className="w-3 h-3" />
+                    OCR Ready
+                  </span>
+                )}
+              </h3>
+              <p className="text-[11px] text-slate-400 truncate hidden sm:block">
+                Line up the card inside the frame to scan name &amp; set directly into your Collection
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            {sessionStats.totalCards > 0 && (
+              <div className="px-2.5 py-1 rounded-xl bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-[11px] font-mono font-bold">
+                +{sessionStats.totalCards} ({formatUsd(sessionStats.totalTcg)})
+              </div>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 transition cursor-pointer"
+              title="Close Scanner"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
+        </div>
+
+        {/* Sticky Session Settings Strip (Binder, Finish, Condition, Auto-Add) */}
+        <div className="px-3 sm:px-4 py-2 bg-slate-950/70 border-b border-slate-800 flex flex-wrap items-center gap-2 text-xs shrink-0">
+          <div className="flex items-center gap-1.5">
+            <span className="text-[10px] uppercase font-bold text-slate-400 hidden sm:inline">Binder:</span>
+            <select
+              value={location}
+              onChange={e => setLocation(e.target.value)}
+              className="px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-slate-100 font-semibold text-xs max-w-[145px]"
+              title="Destination Binder / Location"
+            >
+              {allLocations.map(loc => (
+                <option key={loc} value={loc}>
+                  {loc}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {/* Finish Toggle Pills */}
+          <div className="flex items-center bg-slate-900 rounded-lg p-0.5 border border-slate-800">
+            {(['nonfoil', 'foil', 'etched'] as FinishType[]).map(f => (
+              <button
+                key={f}
+                type="button"
+                onClick={() => setFinish(f)}
+                className={`px-2 py-1 rounded-md text-[11px] font-bold transition cursor-pointer ${
+                  finish === f
+                    ? f === 'foil'
+                      ? 'bg-amber-500 text-slate-950'
+                      : f === 'etched'
+                        ? 'bg-purple-500 text-white'
+                        : 'bg-slate-700 text-white'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                {f === 'nonfoil' ? 'Normal' : f === 'foil' ? '✨ Foil' : 'Etched'}
+              </button>
+            ))}
+          </div>
+
+          <select
+            value={condition}
+            onChange={e => setCondition(e.target.value as ConditionType)}
+            className="px-2 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-slate-200 font-semibold text-xs"
+            title="Card Condition"
+          >
+            <option value="NM">NM</option>
+            <option value="LP">LP</option>
+            <option value="MP">MP</option>
+            <option value="HP">HP</option>
+            <option value="DMG">DMG</option>
+          </select>
+
+          <label
+            className="ml-auto inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-800 text-[11px] font-bold text-slate-300 cursor-pointer select-none"
+            title="Automatically add high-confidence matches straight into your Collection"
+          >
+            <input
+              type="checkbox"
+              checked={autoAddEnabled}
+              onChange={e => setAutoAddEnabled(e.target.checked)}
+              className="rounded border-slate-600 text-emerald-500 focus:ring-emerald-500"
+            />
+            <span>Auto-Add</span>
+          </label>
+        </div>
+
+        {/* Main Responsive Split Body: Camera Viewfinder + Match & Session Panel */}
+        <div className="flex-1 min-h-0 flex flex-col lg:grid lg:grid-cols-12 overflow-y-auto lg:overflow-hidden">
+          {/* LEFT / TOP: Live Camera Viewfinder (7 cols on desktop) */}
+          <div className="lg:col-span-7 relative bg-black flex flex-col items-center justify-center min-h-[340px] sm:min-h-[400px] lg:min-h-0 overflow-hidden shrink-0 lg:shrink">
+            <video
+              ref={videoRef}
+              playsInline
+              muted
+              autoPlay
+              className={`w-full h-full object-cover ${cameraReady ? 'opacity-100' : 'opacity-20'}`}
+            />
+
+            {/* Card Alignment Overlay (Exact 63:88 MTG Ratio) */}
+            {cameraReady && (
+              <div className="pointer-events-none absolute inset-0 flex items-center justify-center p-4">
+                <div
+                  ref={cardFrameRef}
+                  className={`relative h-[78%] max-h-[430px] aspect-[63/88] rounded-2xl border-2 transition-all duration-200 ${
+                    scanPulse
+                      ? 'border-emerald-400 shadow-[0_0_0_9999px_rgba(2,6,23,0.58),0_0_30px_rgba(52,211,153,0.7)]'
+                      : scanning
+                        ? 'border-amber-400 shadow-[0_0_0_9999px_rgba(2,6,23,0.62)]'
+                        : 'border-amber-400/85 shadow-[0_0_0_9999px_rgba(2,6,23,0.58)]'
+                  }`}
+                >
+                  {/* Corner Brackets */}
+                  <div className="absolute -top-0.5 -left-0.5 w-6 h-6 border-t-4 border-l-4 border-amber-400 rounded-tl-xl" />
+                  <div className="absolute -top-0.5 -right-0.5 w-6 h-6 border-t-4 border-r-4 border-amber-400 rounded-tr-xl" />
+                  <div className="absolute -bottom-0.5 -left-0.5 w-6 h-6 border-b-4 border-l-4 border-amber-400 rounded-bl-xl" />
+                  <div className="absolute -bottom-0.5 -right-0.5 w-6 h-6 border-b-4 border-r-4 border-amber-400 rounded-br-xl" />
+
+                  {/* Highlighted Title Bar Guide */}
+                  <div className="absolute top-[4.5%] left-[5%] w-[76%] h-[11%] rounded-md border border-dashed border-amber-300/90 bg-amber-400/10 flex items-center justify-center">
+                    <span className="text-[9px] font-black uppercase tracking-wider text-amber-200 drop-shadow">
+                      Card Name Zone
+                    </span>
+                  </div>
+
+                  {/* Highlighted Bottom-Left Set / Collector # Guide */}
+                  <div className="absolute bottom-[2%] left-[3%] w-[46%] h-[9.5%] rounded-md border border-dashed border-sky-300/80 bg-sky-400/10 flex items-center justify-center">
+                    <span className="text-[8px] font-extrabold uppercase tracking-wider text-sky-200 drop-shadow">
+                      Set / #
+                    </span>
+                  </div>
+
+                  {scanning && (
+                    <div className="absolute inset-0 bg-amber-500/10 flex items-center justify-center rounded-2xl">
+                      <div className="px-3 py-1.5 rounded-full bg-slate-950/90 border border-amber-400/60 text-amber-300 text-xs font-extrabold flex items-center gap-1.5 shadow-lg">
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        Reading Card...
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* Camera Unavailable / Fallback Notice */}
+            {!cameraReady && (
+              <div className="absolute inset-0 flex flex-col items-center justify-center p-6 text-center bg-slate-950/85 space-y-3">
+                {cameraError ? (
+                  <>
+                    <AlertCircle className="w-10 h-10 text-amber-400" />
+                    <p className="text-xs sm:text-sm text-slate-200 max-w-sm leading-relaxed">{cameraError}</p>
+                    <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => fileInputRef.current?.click()}
+                        className="px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs flex items-center gap-1.5 cursor-pointer shadow-lg"
+                      >
+                        <Camera className="w-4 h-4" />
+                        Take Photo / Upload Card
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void startCamera()}
+                        className="px-3.5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold text-xs flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <RefreshCw className="w-3.5 h-3.5" />
+                        Retry Camera
+                      </button>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <Loader2 className="w-8 h-8 text-amber-400 animate-spin" />
+                    <div className="text-xs text-slate-300 font-semibold">Starting rear camera...</div>
+                  </>
+                )}
+              </div>
+            )}
+
+            {/* Bottom Floating Camera Controls Bar */}
+            <div className="absolute bottom-3 inset-x-3 flex items-center justify-between gap-2 z-10">
+              {/* Left Utility Controls */}
+              <div className="flex items-center gap-1.5">
+                {torchSupported && (
+                  <button
+                    type="button"
+                    onClick={toggleTorch}
+                    className={`p-2.5 rounded-full border backdrop-blur-md transition cursor-pointer ${
+                      torchOn
+                        ? 'bg-amber-500 text-slate-950 border-amber-300'
+                        : 'bg-slate-950/75 text-slate-200 border-slate-700 hover:bg-slate-800'
+                    }`}
+                    title={torchOn ? 'Turn Flash Off' : 'Turn Flash On'}
+                  >
+                    {torchOn ? <Zap className="w-4 h-4" /> : <ZapOff className="w-4 h-4" />}
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => setFacingMode(prev => (prev === 'environment' ? 'user' : 'environment'))}
+                  className="p-2.5 rounded-full bg-slate-950/75 hover:bg-slate-800 text-slate-200 border border-slate-700 backdrop-blur-md transition cursor-pointer"
+                  title="Flip Front / Rear Camera"
+                >
+                  <RefreshCw className="w-4 h-4" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setAutoScanEnabled(prev => !prev)}
+                  className={`px-3 py-2 rounded-full border backdrop-blur-md text-[11px] font-extrabold flex items-center gap-1 transition cursor-pointer ${
+                    autoScanEnabled
+                      ? 'bg-emerald-500 text-slate-950 border-emerald-300 shadow-md'
+                      : 'bg-slate-950/75 text-slate-200 border-slate-700 hover:bg-slate-800'
+                  }`}
+                  title="Automatically scan whenever a card is held steady in the frame"
+                >
+                  <ScanLine className="w-3.5 h-3.5" />
+                  <span>Auto</span>
+                </button>
+              </div>
+
+              {/* Center Giant Shutter Scan Button */}
+              <button
+                type="button"
+                disabled={scanning || !cameraReady}
+                onClick={handleScanLiveFrame}
+                className="px-5 py-3 rounded-full bg-amber-500 hover:bg-amber-400 active:scale-95 disabled:opacity-50 text-slate-950 font-black text-xs sm:text-sm flex items-center gap-2 shadow-xl shadow-amber-500/25 border-2 border-amber-200 transition cursor-pointer"
+              >
+                {scanning ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    <span>Scanning...</span>
+                  </>
+                ) : (
+                  <>
+                    <Camera className="w-4 h-4" />
+                    <span>Scan Card</span>
+                  </>
+                )}
+              </button>
+
+              {/* Right Native Photo / Upload Button */}
+              <button
+                type="button"
+                disabled={scanning}
+                onClick={() => fileInputRef.current?.click()}
+                className="px-3 py-2.5 rounded-full bg-slate-950/75 hover:bg-slate-800 text-slate-200 border border-slate-700 backdrop-blur-md text-[11px] font-bold flex items-center gap-1.5 transition cursor-pointer"
+                title="Take a photo with your phone's native camera or upload a card image"
+              >
+                <Upload className="w-3.5 h-3.5 text-amber-400" />
+                <span className="hidden sm:inline">Photo</span>
+              </button>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/*"
+                capture="environment"
+                onChange={handleFilePhotoSelected}
+                className="hidden"
+              />
+            </div>
+
+            {/* Instant Added Toast inside Viewfinder */}
+            {justAddedToast && (
+              <div className="absolute top-3 inset-x-4 flex justify-center pointer-events-none z-20">
+                <div className="px-3.5 py-2 rounded-full bg-emerald-500 text-slate-950 font-extrabold text-xs shadow-xl flex items-center gap-1.5">
+                  <Check className="w-4 h-4" />
+                  <span className="truncate">{justAddedToast}</span>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* RIGHT / BOTTOM: Matched Card Confirmation & Session Tray (5 cols on desktop) */}
+          <div className="lg:col-span-5 flex flex-col min-h-0 lg:border-l border-t lg:border-t-0 border-slate-800 bg-slate-900">
+            <div className="p-3.5 sm:p-4 space-y-3 overflow-y-auto flex-1">
+              {/* Editable OCR Quick-Fix Bar */}
+              <form onSubmit={handleManualQueryMatch} className="space-y-1.5">
+                <div className="flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                  <span>Recognized Card Name (Tap to Edit)</span>
+                  {detectedSetInfo.setCode && (
+                    <span className="px-1.5 py-0.5 rounded bg-sky-500/15 border border-sky-500/35 text-sky-300 font-mono">
+                      Set: {detectedSetInfo.setCode}
+                      {detectedSetInfo.collectorNumber ? ` #${detectedSetInfo.collectorNumber}` : ''}
+                    </span>
+                  )}
+                </div>
+                <div className="flex gap-1.5">
+                  <input
+                    type="text"
+                    value={editableQuery}
+                    onChange={e => setEditableQuery(e.target.value)}
+                    placeholder="Scan a card or type to fix a misread letter..."
+                    className="flex-1 min-w-0 px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 focus:border-amber-500 text-xs font-semibold text-slate-100 placeholder-slate-500 focus:outline-none"
+                  />
+                  <button
+                    type="submit"
+                    disabled={manualSearching || editableQuery.trim().length < 2}
+                    className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-amber-300 border border-slate-700 text-xs font-bold flex items-center gap-1 cursor-pointer shrink-0"
+                    title="Re-match edited card name"
+                  >
+                    {manualSearching ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Search className="w-3.5 h-3.5" />}
+                    <span>Match</span>
+                  </button>
+                </div>
+                {ocrRawText && ocrRawText.toLowerCase() !== editableQuery.toLowerCase() && (
+                  <div className="text-[10px] text-slate-500 truncate">
+                    Raw OCR: &ldquo;{ocrRawText}&rdquo;
+                  </div>
+                )}
+              </form>
+
+              {scanMessage && (
+                <div className="p-2.5 rounded-xl bg-amber-950/40 border border-amber-500/40 text-amber-200 text-xs leading-relaxed">
+                  {scanMessage}
+                </div>
+              )}
+
+              {/* Active Matched Card Box */}
+              {matchedCard ? (
+                <div className="p-3.5 rounded-2xl bg-slate-950 border border-amber-500/45 space-y-3 shadow-lg">
+                  <div className="flex gap-3">
+                    {matchedCard.image_small ? (
+                      <img
+                        src={matchedCard.image_small}
+                        alt={matchedCard.name}
+                        className="w-20 h-28 rounded-xl object-cover border border-slate-700 shrink-0 shadow-md"
+                      />
+                    ) : (
+                      <div className="w-20 h-28 rounded-xl bg-slate-900 border border-slate-800 flex items-center justify-center text-[10px] text-slate-500 text-center p-1 shrink-0">
+                        No Image
+                      </div>
+                    )}
+
+                    <div className="min-w-0 flex-1 space-y-1.5">
+                      <div className="flex items-start justify-between gap-1.5">
+                        <div className="font-black text-sm text-slate-100 leading-tight">
+                          {matchedCard.name}
+                        </div>
+                        {matchConfidence > 0 && (
+                          <span
+                            className={`px-1.5 py-0.5 rounded-md text-[10px] font-mono font-extrabold shrink-0 ${
+                              matchConfidence >= 88
+                                ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                                : 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                            }`}
+                            title={`Match source: ${matchSource}`}
+                          >
+                            {matchConfidence}%
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400">
+                        <span className="font-mono font-bold text-amber-300 uppercase">
+                          {matchedCard.set_code} #{matchedCard.collector_number}
+                        </span>
+                        <RarityBadge rarity={matchedCard.rarity} size="xs" />
+                        <GameChangerBadge card={matchedCard} variant="symbol" />
+                      </div>
+
+                      <div className="text-[11px] text-slate-400 truncate">
+                        {matchedCard.set_name}
+                      </div>
+
+                      <div className="pt-0.5">
+                        <DualPriceBadge card={matchedCard} finish={finish} quantity={quantity} compact />
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => setShowPrintingPicker(true)}
+                        className="mt-1 px-2 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[11px] text-sky-300 font-bold inline-flex items-center gap-1 cursor-pointer transition"
+                      >
+                        <Layers className="w-3 h-3" />
+                        Change Set / Printing
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Quantity Stepper + Giant Thumb-Friendly Add Button */}
+                  <div className="flex items-center gap-2 pt-2 border-t border-slate-800">
+                    <div className="flex items-center bg-slate-900 rounded-xl border border-slate-700 p-1">
+                      <button
+                        type="button"
+                        onClick={() => setQuantity(q => Math.max(1, q - 1))}
+                        className="p-2 rounded-lg hover:bg-slate-800 text-slate-200 cursor-pointer"
+                      >
+                        <Minus className="w-4 h-4" />
+                      </button>
+                      <span className="font-mono font-black text-sm text-amber-300 px-2.5">
+                        {quantity}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setQuantity(q => q + 1)}
+                        className="p-2 rounded-lg hover:bg-slate-800 text-slate-200 cursor-pointer"
+                      >
+                        <Plus className="w-4 h-4" />
+                      </button>
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled={addingCard}
+                      onClick={() => void addCardToVault(matchedCard)}
+                      className="flex-1 py-3 px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 active:scale-[0.99] disabled:opacity-50 text-slate-950 font-black text-sm flex items-center justify-center gap-1.5 shadow-lg shadow-emerald-500/20 transition cursor-pointer"
+                    >
+                      {addingCard ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <Plus className="w-4 h-4" />
+                      )}
+                      <span>
+                        Add {quantity > 1 ? `${quantity}x ` : ''}to {location}
+                      </span>
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="p-4 rounded-2xl bg-slate-950/70 border border-slate-800 flex items-center gap-3 text-xs text-slate-400">
+                  {lastPreviewThumb ? (
+                    <img
+                      src={lastPreviewThumb}
+                      alt="Last scan"
+                      className="w-12 h-16 rounded-lg object-cover border border-slate-700 shrink-0"
+                    />
+                  ) : (
+                    <div className="p-2.5 rounded-xl bg-slate-900 border border-slate-800 text-amber-400 shrink-0">
+                      <Camera className="w-5 h-5" />
+                    </div>
+                  )}
+                  <div className="space-y-1">
+                    <div className="font-bold text-slate-200">Ready to Scan</div>
+                    <p className="text-[11px] leading-relaxed">
+                      Place a card inside the amber frame on your phone camera and tap <strong>Scan Card</strong> (or turn on <strong>Auto</strong> to scan hands-free).
+                    </p>
+                  </div>
+                </div>
+              )}
+
+              {/* Alternative Match Candidates Strip */}
+              {candidates.length > 1 && (
+                <div className="space-y-1.5">
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                    Other Close Matches (Tap to Switch)
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {candidates.slice(0, 6).map(c => {
+                      const isSel = matchedCard?.scryfall_id === c.scryfall_id;
+                      return (
+                        <button
+                          key={c.scryfall_id}
+                          type="button"
+                          onClick={() => {
+                            setMatchedCard(c);
+                            setEditableQuery(c.name);
+                          }}
+                          className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold border transition cursor-pointer flex items-center gap-1.5 ${
+                            isSel
+                              ? 'bg-amber-500 text-slate-950 border-amber-300'
+                              : 'bg-slate-950 hover:bg-slate-800 text-slate-200 border-slate-800'
+                          }`}
+                        >
+                          <span className="truncate max-w-[140px]">{c.name}</span>
+                          <span className="font-mono text-[10px] opacity-75 uppercase">
+                            {c.set_code}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* Scanned Session Tray */}
+              {sessionHistory.length > 0 && (
+                <div className="pt-2 border-t border-slate-800 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-extrabold uppercase tracking-wider text-emerald-300">
+                      Scanned This Session ({sessionStats.totalCards})
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleUndoLastScan}
+                      className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-rose-950 hover:text-rose-200 border border-slate-700 text-slate-300 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer transition"
+                      title="Remove last scanned card from Collection"
+                    >
+                      <Undo2 className="w-3 h-3" />
+                      Undo Last
+                    </button>
+                  </div>
+
+                  <div className="space-y-1.5 max-h-40 overflow-y-auto pr-1">
+                    {sessionHistory.map(entry => (
+                      <div
+                        key={entry.key}
+                        className="px-2.5 py-1.5 rounded-xl bg-slate-950 border border-slate-800 flex items-center justify-between gap-2 text-xs"
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          {entry.card.image_small && (
+                            <img
+                              src={entry.card.image_small}
+                              alt={entry.card.name}
+                              className="w-6 h-8 rounded object-cover border border-slate-700 shrink-0"
+                            />
+                          )}
+                          <div className="min-w-0">
+                            <div className="font-bold text-slate-100 truncate">
+                              {entry.quantity}x {entry.card.name}
+                            </div>
+                            <div className="text-[10px] text-slate-400 truncate">
+                              {entry.card.set_code.toUpperCase()} • {entry.finish} • {entry.location}
+                            </div>
+                          </div>
+                        </div>
+                        <span className="font-mono font-bold text-sky-300 text-[11px] shrink-0">
+                          {formatUsd(entry.unitTcg * entry.quantity)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Printing / Set Switcher inside Scanner */}
+      {showPrintingPicker && matchedCard && (
+        <PrintingPickerModal
+          cardName={matchedCard.name}
+          currentScryfallId={matchedCard.scryfall_id}
+          onClose={() => setShowPrintingPicker(false)}
+          onSelectPrinting={newPrinting => {
+            setMatchedCard(newPrinting);
+            setShowPrintingPicker(false);
+          }}
+        />
+      )}
+    </div>
+  );
+};

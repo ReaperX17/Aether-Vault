@@ -1,4 +1,4 @@
-import React, { useCallback, useDeferredValue, useMemo, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useDeferredValue, useMemo, useState } from 'react';
 import {
   Search,
   LayoutGrid,
@@ -21,7 +21,8 @@ import {
   Swords,
   Check,
   ExternalLink,
-  RefreshCw
+  RefreshCw,
+  Camera
 } from 'lucide-react';
 import { BoardType, ConditionType, DeckSummary, FinishType, InventoryItem, MtgCard } from '../types';
 import { ManaCost, ManaSymbol } from './ManaCost';
@@ -36,6 +37,10 @@ import {
   getCommanderOrBackgroundRole,
   isTransformOrDoubleFacedCard
 } from './CardZoomModal';
+
+const CardScannerModal = lazy(() =>
+  import('./CardScannerModal').then(m => ({ default: m.CardScannerModal }))
+);
 
 interface InventoryViewProps {
   items: InventoryItem[];
@@ -88,6 +93,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   const [printingPickerItem, setPrintingPickerItem] = useState<InventoryItem | null>(null);
   const [zoomedItemId, setZoomedItemId] = useState<number | null>(null);
   const [flippedCardIds, setFlippedCardIds] = useState<Set<number>>(new Set());
+  const [scannerOpen, setScannerOpen] = useState<boolean>(false);
   const [showMobileFilters, setShowMobileFilters] = useState<boolean>(false);
 
   function toggleFlipCardId(id: number, e?: React.MouseEvent) {
@@ -811,6 +817,31 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
 
   return (
     <div className="space-y-4">
+      {/* Mobile-First Camera Card Scanner Quick Launch Strip */}
+      <div className="flex flex-wrap items-center justify-between gap-2.5 px-4 py-3 rounded-2xl bg-gradient-to-r from-emerald-950/60 via-slate-900 to-slate-900 border border-emerald-500/35 shadow-sm">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div className="p-2 rounded-xl bg-emerald-500/15 border border-emerald-500/40 text-emerald-400 shrink-0">
+            <Camera className="w-4 h-4" />
+          </div>
+          <div className="min-w-0">
+            <div className="text-xs sm:text-sm font-extrabold text-slate-100 truncate">
+              Phone Camera Card Scanner
+            </div>
+            <div className="text-[11px] text-slate-400 truncate">
+              Point your phone camera at cards to scan names, sets &amp; prices straight into your Vault
+            </div>
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={() => setScannerOpen(true)}
+          className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 active:scale-95 text-slate-950 font-black text-xs flex items-center gap-1.5 shadow-md shadow-emerald-500/20 transition cursor-pointer shrink-0"
+        >
+          <Camera className="w-4 h-4" />
+          <span>Open Camera Scanner</span>
+        </button>
+      </div>
+
       {/* 100% Keyboard-Driven Rapid Card Adder for Collection */}
       <KeyboardQuickAddBar
         mode="inventory"
@@ -1125,6 +1156,16 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
+          <button
+            type="button"
+            onClick={() => setScannerOpen(true)}
+            className="px-3.5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-xs flex items-center gap-1.5 shadow-md shadow-emerald-500/20 transition cursor-pointer"
+            title="Scan physical cards into your Collection with your phone or webcam"
+          >
+            <Camera className="w-4 h-4" />
+            Scan Cards
+          </button>
+
           <button
             type="button"
             onClick={onOpenSearchModal}
@@ -2637,6 +2678,30 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
             onUpdateItem(printingPickerItem.id, { newCard });
           }}
         />
+      )}
+
+      {scannerOpen && (
+        <Suspense fallback={null}>
+          <CardScannerModal
+            isOpen={scannerOpen}
+            onClose={() => setScannerOpen(false)}
+            locations={allLocations}
+            defaultLocation={locationFilter !== 'ALL' ? locationFilter : 'Main Binder'}
+            onCardAddedToInventory={async nextItems => {
+              if (nextItems && nextItems.length > 0) {
+                const newestId = nextItems[0].id;
+                setSessionAddedIds(prev => (prev.includes(newestId) ? prev : [newestId, ...prev]));
+                if (onItemsReplaced) {
+                  onItemsReplaced(nextItems);
+                  return;
+                }
+              }
+              if (onRefreshAll) {
+                await onRefreshAll();
+              }
+            }}
+          />
+        </Suspense>
       )}
     </div>
   );

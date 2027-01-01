@@ -183,10 +183,15 @@ export const CardZoomModal: React.FC<CardZoomModalProps> = ({
   useEffect(() => {
     if (defaultTargetDeckId) {
       setSelectedDeckId(defaultTargetDeckId);
-    } else if (!selectedDeckId && decks.length > 0) {
-      setSelectedDeckId(decks[0].id);
     }
-  }, [defaultTargetDeckId, decks, selectedDeckId]);
+  }, [defaultTargetDeckId]);
+
+  useEffect(() => {
+    if (decks.length === 0) return;
+    if (!selectedDeckId || !decks.some(d => d.id === selectedDeckId)) {
+      setSelectedDeckId(defaultTargetDeckId || decks[0].id);
+    }
+  }, [decks, selectedDeckId, defaultTargetDeckId]);
 
   useEffect(() => {
     setSelectedBoard(defaultBoard);
@@ -667,7 +672,7 @@ export const CardZoomModal: React.FC<CardZoomModalProps> = ({
                     )}
                     {bInfo.isMld && (
                       <span className="px-2 py-0.5 rounded-md bg-rose-500/25 border border-rose-400/60 text-rose-200 font-extrabold">
-                        🌋 Mass Land Denial (Bracket 4+)
+                        🌋 Mass Land Denial (Bracket 5: Unlimited)
                       </span>
                     )}
                     {bInfo.isExtraTurn && (

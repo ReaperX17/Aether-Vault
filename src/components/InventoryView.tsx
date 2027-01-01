@@ -1,4 +1,4 @@
-import React, { useDeferredValue, useMemo, useState } from 'react';
+import React, { useCallback, useDeferredValue, useMemo, useState } from 'react';
 import {
   Search,
   LayoutGrid,
@@ -23,7 +23,7 @@ import {
   ExternalLink,
   RefreshCw
 } from 'lucide-react';
-import { BoardType, ConditionType, DeckSummary, FinishType, InventoryItem } from '../types';
+import { BoardType, ConditionType, DeckSummary, FinishType, InventoryItem, MtgCard } from '../types';
 import { ManaCost, ManaSymbol } from './ManaCost';
 import { DualPriceBadge, formatUsd } from './PriceBadge';
 import { PrintingPickerModal } from './PrintingPickerModal';
@@ -288,8 +288,10 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
       if (onRefreshAll) {
         await onRefreshAll();
       }
-      if (json.deck?.id) {
-        setTargetDeckId(json.deck.id);
+      const createdId = json.deckId ?? json.deck?.id;
+      if (createdId) {
+        setTargetDeckId(createdId);
+        localStorage.setItem('aethervault_collection_target_deck_id', String(createdId));
       }
     }
   }
@@ -311,7 +313,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
       });
       if (res.ok) {
         const json = await res.json();
-        const createdId = json.deck?.id;
+        const createdId = json.deckId ?? json.deck?.id;
         const roleLabel = cmdRole === 'background' ? 'Background' : 'Commander';
         setJustAddedDeckMap(prev => ({
           ...prev,
@@ -765,6 +767,48 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     };
   }, [items, recentWindowMode, sessionAddedIds]);
 
+  const handleQuickAddInventoryCard = useCallback(
+    async ({
+      card,
+      quantity,
+      finish,
+      condition,
+      location
+    }: {
+      card: MtgCard;
+      quantity: number;
+      finish: 'nonfoil' | 'foil' | 'etched';
+      condition: 'NM' | 'LP' | 'MP' | 'HP' | 'DMG';
+      location: string;
+    }) => {
+      const res = await fetch('/api/inventory', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          card,
+          quantity,
+          finish,
+          condition,
+          location
+        })
+      });
+      if (res.ok) {
+        const json = await res.json();
+        const nextItems: InventoryItem[] = json.items || [];
+        if (nextItems.length > 0) {
+          const newestId = nextItems[0].id;
+          setSessionAddedIds(prev => (prev.includes(newestId) ? prev : [newestId, ...prev]));
+        }
+        if (onItemsReplaced) {
+          onItemsReplaced(nextItems);
+        } else if (onRefreshAll) {
+          await onRefreshAll();
+        }
+      }
+    },
+    [onItemsReplaced, onRefreshAll]
+  );
+
   return (
     <div className="space-y-4">
       {/* 100% Keyboard-Driven Rapid Card Adder for Collection */}
@@ -772,32 +816,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
         mode="inventory"
         locations={allLocations}
         defaultLocation={locationFilter !== 'ALL' ? locationFilter : 'Main Binder'}
-        onAddInventoryCard={async ({ card, quantity, finish, condition, location }) => {
-          const res = await fetch('/api/inventory', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              card,
-              quantity,
-              finish,
-              condition,
-              location
-            })
-          });
-          if (res.ok) {
-            const json = await res.json();
-            const nextItems: InventoryItem[] = json.items || [];
-            if (nextItems.length > 0) {
-              const newestId = nextItems[0].id;
-              setSessionAddedIds(prev => (prev.includes(newestId) ? prev : [newestId, ...prev]));
-            }
-            if (onItemsReplaced) {
-              onItemsReplaced(nextItems);
-            } else if (onRefreshAll) {
-              await onRefreshAll();
-            }
-          }
-        }}
+        onAddInventoryCard={handleQuickAddInventoryCard}
       />
 
       {/* MOST RECENT ACTIVITY & VALUE SECTION */}
@@ -2442,7 +2461,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                       </td>
                       <td className="py-2.5 px-3 text-right font-mono">
                         <a
-                          href={item.tcgplayer_url || '#'}
+                          href={item.tcgplayer_url || `https://www.tcgplayer.com/search/magic/product?q=${encodeURIComponent(item.name)}`}
                           target="_blank"
                           rel="noreferrer"
                           className="text-sky-300 hover:underline font-bold block"
@@ -2455,7 +2474,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                       </td>
                       <td className="py-2.5 px-3 text-right font-mono">
                         <a
-                          href={item.cardkingdom_url || '#'}
+                          href={item.cardkingdom_url || `https://www.cardkingdom.com/catalog/search?search=header&filter%5Bname%5D=${encodeURIComponent(item.name)}`}
                           target="_blank"
                           rel="noreferrer"
                           className="text-amber-300 hover:underline font-bold block"

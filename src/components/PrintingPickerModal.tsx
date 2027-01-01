@@ -25,6 +25,15 @@ export const PrintingPickerModal: React.FC<PrintingPickerModalProps> = ({
   const [visibleLimit, setVisibleLimit] = useState(60);
 
   useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
+
+  useEffect(() => {
+    const controller = new AbortController();
     let active = true;
     const key = cardName.trim().toLowerCase();
     const cached = modalPrintingsCache.get(key);
@@ -35,12 +44,18 @@ export const PrintingPickerModal: React.FC<PrintingPickerModalProps> = ({
     }
 
     setLoading(true);
-    fetch(`/api/scryfall/printings?name=${encodeURIComponent(cardName)}`)
+    fetch(`/api/scryfall/printings?name=${encodeURIComponent(cardName)}`, {
+      signal: controller.signal
+    })
       .then(r => r.json())
       .then(res => {
         if (active) {
           const list: MtgCard[] = res.data || [];
           if (list.length > 0) {
+            if (modalPrintingsCache.size >= 120) {
+              const firstKey = modalPrintingsCache.keys().next().value;
+              if (firstKey !== undefined) modalPrintingsCache.delete(firstKey);
+            }
             modalPrintingsCache.set(key, list);
           }
           setPrintings(list);
@@ -52,6 +67,7 @@ export const PrintingPickerModal: React.FC<PrintingPickerModalProps> = ({
       });
     return () => {
       active = false;
+      controller.abort();
     };
   }, [cardName]);
 
@@ -114,8 +130,14 @@ export const PrintingPickerModal: React.FC<PrintingPickerModalProps> = ({
   );
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 backdrop-blur-sm p-4">
-      <div className="bg-slate-900 border border-slate-700/80 rounded-2xl max-w-4xl w-full max-h-[88vh] flex flex-col shadow-2xl overflow-hidden">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 backdrop-blur-sm p-4"
+      onClick={onClose}
+    >
+      <div
+        className="bg-slate-900 border border-slate-700/80 rounded-2xl max-w-4xl w-full max-h-[88vh] flex flex-col shadow-2xl overflow-hidden"
+        onClick={e => e.stopPropagation()}
+      >
         <div className="flex items-center justify-between px-6 py-4 border-b border-slate-800">
           <div>
             <h3 className="text-lg font-bold text-slate-100 flex items-center gap-2">

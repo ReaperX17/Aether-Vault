@@ -34,7 +34,13 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
   const [location, setLocation] = useState('Main Binder');
   const [replaceExisting, setReplaceExisting] = useState(false);
   const [deckMode, setDeckMode] = useState<'new' | 'existing'>('new');
-  const [selectedDeckId, setSelectedDeckId] = useState<number>(decks[0]?.id || 1);
+  const [selectedDeckId, setSelectedDeckId] = useState<number>(decks[0]?.id || 0);
+
+  useEffect(() => {
+    if (decks.length > 0 && !decks.some(d => d.id === selectedDeckId)) {
+      setSelectedDeckId(decks[0].id);
+    }
+  }, [decks, selectedDeckId]);
   const [newDeckName, setNewDeckName] = useState('Imported Commander Deck');
   const [newDeckFormat, setNewDeckFormat] = useState<FormatType>('commander');
 
@@ -67,10 +73,14 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
       setProgress(null);
       return;
     }
+    let inFlight = false;
+    let cancelled = false;
     const interval = setInterval(async () => {
+      if (inFlight || cancelled) return;
+      inFlight = true;
       try {
         const res = await fetch('/api/import/progress');
-        if (res.ok) {
+        if (res.ok && !cancelled) {
           const data = await res.json();
           if (data.active) {
             setProgress(data);
@@ -78,10 +88,15 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
         }
       } catch {
         // ignore polling error
+      } finally {
+        inFlight = false;
       }
     }, 450);
 
-    return () => clearInterval(interval);
+    return () => {
+      cancelled = true;
+      clearInterval(interval);
+    };
   }, [loading]);
 
   if (!isOpen) return null;

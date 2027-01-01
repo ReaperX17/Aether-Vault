@@ -9,10 +9,7 @@ function makeKey(deckId: number, cardName: string): string {
 function readMap(): Record<string, boolean> {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) {
-      // Seed Seedborn Muse in Deck 18 from user's recent click
-      return { '18:seedborn muse': true };
-    }
+    if (!raw) return {};
     return JSON.parse(raw) || {};
   } catch {
     return {};
@@ -28,8 +25,13 @@ function writeMap(map: Record<string, boolean>): void {
   }
 }
 
-export function isCardForcedOnBuylist(deckId: number, cardName: string, serverForceBuy?: number): boolean {
-  const map = readMap();
+export function isCardForcedOnBuylist(
+  deckId: number,
+  cardName: string,
+  serverForceBuy?: number,
+  cachedMap?: Record<string, boolean>
+): boolean {
+  const map = cachedMap ?? readMap();
   const key = makeKey(deckId, cardName);
   if (key in map) {
     return Boolean(map[key]);
@@ -55,6 +57,7 @@ export function applyForcedBuylistToDeckDetail(detail: {
 } | null {
   if (!detail || !detail.deck || !detail.analysis) return detail;
   const deckId = detail.deck.id;
+  const forcedMap = readMap();
 
   const missingMap = new Map<string, MissingCardEntry>();
   for (const m of detail.analysis.ownership.missingCards || []) {
@@ -64,7 +67,7 @@ export function applyForcedBuylistToDeckDetail(detail: {
 
   const updatedCards = detail.cards.map(c => {
     const isActiveBoard = c.board === 'commander' || c.board === 'mainboard' || c.board === 'sideboard';
-    const forced = isActiveBoard && isCardForcedOnBuylist(deckId, c.name, c.force_buy);
+    const forced = isActiveBoard && isCardForcedOnBuylist(deckId, c.name, c.force_buy, forcedMap);
     if (!forced) {
       return c;
     }

@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useEffect, useState, useCallback, useRef } from 'react';
+import React, { Suspense, lazy, useEffect, useMemo, useState, useCallback, useRef } from 'react';
 import {
   LayoutDashboard,
   FolderOpen,
@@ -625,20 +625,26 @@ export const App: React.FC = () => {
     restoreScrollPosition(savedY);
 
     const commitPatch = async () => {
-      const res = await fetch(`/api/inventory/${id}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(patch)
-      });
-      if (res.ok) {
-        const json = await res.json();
-        // Ignore stale server responses if newer +/- clicks happened while this request was in flight!
-        if (reqSeq !== invMutationSeqRef.current || pendingInvQtyTimersRef.current.size > 0) {
-          return;
+      try {
+        const res = await fetch(`/api/inventory/${id}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(patch)
+        });
+        if (res.ok) {
+          const json = await res.json();
+          // Ignore stale server responses if newer +/- clicks happened while this request was in flight!
+          if (reqSeq !== invMutationSeqRef.current || pendingInvQtyTimersRef.current.size > 0) {
+            return;
+          }
+          setInventoryItems(json.items || []);
+          refreshDashboardAndDecks();
+        } else {
+          await fetchAllData();
         }
-        setInventoryItems(json.items || []);
-        restoreScrollPosition(savedY);
-        refreshDashboardAndDecks();
+      } catch (err) {
+        console.error('Failed to update inventory item:', err);
+        await fetchAllData();
       }
     };
 
@@ -670,45 +676,55 @@ export const App: React.FC = () => {
       pendingInvQtyTimersRef.current.delete(id);
     }
     const reqSeq = ++invMutationSeqRef.current;
-    const savedY = window.scrollY;
     if (document.activeElement instanceof HTMLElement) {
       document.activeElement.blur();
     }
     setInventoryItems(prev => prev.filter(i => i.id !== id));
-    restoreScrollPosition(savedY);
 
-    const res = await fetch(`/api/inventory/${id}`, { method: 'DELETE' });
-    if (res.ok) {
-      const json = await res.json();
-      if (reqSeq !== invMutationSeqRef.current || pendingInvQtyTimersRef.current.size > 0) {
-        return;
+    try {
+      const res = await fetch(`/api/inventory/${id}`, { method: 'DELETE' });
+      if (res.ok) {
+        const json = await res.json();
+        if (reqSeq !== invMutationSeqRef.current || pendingInvQtyTimersRef.current.size > 0) {
+          return;
+        }
+        setInventoryItems(json.items || []);
+        refreshDashboardAndDecks();
+      } else {
+        await fetchAllData();
       }
-      setInventoryItems(json.items || []);
-      restoreScrollPosition(savedY);
-      refreshDashboardAndDecks();
+    } catch (err) {
+      console.error('Failed to delete inventory item:', err);
+      await fetchAllData();
     }
   }
 
   async function handleBulkDeleteInventory(payload: { ids?: number[]; location?: string; clearAll?: boolean }) {
-    const savedY = window.scrollY;
     if (document.activeElement instanceof HTMLElement) {
       document.activeElement.blur();
     }
-    const res = await fetch('/api/inventory/bulk-delete', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload)
-    });
-    if (res.ok) {
-      const json = await res.json();
-      setInventoryItems(json.items || []);
-      restoreScrollPosition(savedY);
-      refreshDashboardAndDecks();
+    try {
+      const res = await fetch('/api/inventory/bulk-delete', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      if (res.ok) {
+        const json = await res.json();
+        setInventoryItems(json.items || []);
+        refreshDashboardAndDecks();
+      } else {
+        await fetchAllData();
+      }
+    } catch (err) {
+      console.error('Failed to bulk delete inventory:', err);
+      await fetchAllData();
     }
   }
 
-  const allBinderLocations = Array.from(
-    new Set(inventoryItems.map(i => i.location).filter(Boolean))
+  const allBinderLocations = useMemo(
+    () => Array.from(new Set(inventoryItems.map(i => i.location).filter(Boolean))),
+    [inventoryItems]
   );
 
   const activeUserProfile =
@@ -1451,6 +1467,7 @@ export const App: React.FC = () => {
               setSearchModalOpen(true);
             }}
             onRefreshGlobal={fetchAllData}
+            onRefreshDecks={refreshDashboardAndDecks}
           />
         )}
 
@@ -1988,7 +2005,7 @@ export const App: React.FC = () => {
                     <code className="text-amber-300 font-mono">Start-AetherVault-Background.vbs</code> — Runs server silently in the background & opens your browser
                   </li>
                   <li>
-                    <code className="text-amber-300 font-mono">data\mtg_inventory.sqlite</code> — Your local SQLite database file (back this up anytime!)
+                    <code className="text-amber-300 font-mono">data\mtg_vault.sqlite</code> — Your local SQLite database file (back this up anytime!)
                   </li>
                 </ul>
               </div>
@@ -2746,7 +2763,7 @@ export const App: React.FC = () => {
                   >
                     Scryfall API
                   </a>
-                  . Market price references are sourced from Scryfall (TCGplayer USD) and Card Kingdom&apos;s public pricelist API. AetherVault is independent and is not affiliated with, produced by, or endorsed by Scryfall LLC, TCGplayer, or Card Kingdom.All prices are estimates and not offers to buy or sell.
+                  . Market price references are sourced from Scryfall (TCGplayer USD) and Card Kingdom&apos;s public pricelist API. AetherVault is independent and is not affiliated with, produced by, or endorsed by Scryfall LLC, TCGplayer, or Card Kingdom. All prices are estimates and not offers to buy or sell.
                 </p>
               </div>
 

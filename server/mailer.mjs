@@ -94,20 +94,24 @@ function sendViaGmailSmtps({ gmailUser, appPassword, to, subject, html }) {
           sendCmd(`MAIL FROM:<${gmailUser}>`);
         } else if (step === 5 && code === 250) {
           step = 6;
-          sendCmd(`RCPT TO:<${to}>`);
+          const cleanTo = String(to || '').replace(/[\r\n<>]/g, '').trim();
+          sendCmd(`RCPT TO:<${cleanTo}>`);
         } else if (step === 6 && code === 250) {
           step = 7;
           sendCmd('DATA');
         } else if (step === 7 && code === 354) {
           step = 8;
+          const cleanTo = String(to || '').replace(/[\r\n<>]/g, '').trim();
+          const cleanSubject = String(subject || '').replace(/[\r\n]/g, ' ').trim();
+          const dotStuffedHtml = String(html || '').replace(/^\./gm, '..');
           const msg = [
             `From: "AetherVault" <${gmailUser}>`,
-            `To: <${to}>`,
-            `Subject: ${subject}`,
+            `To: <${cleanTo}>`,
+            `Subject: ${cleanSubject}`,
             'MIME-Version: 1.0',
             'Content-Type: text/html; charset=UTF-8',
             '',
-            html,
+            dotStuffedHtml,
             '.'
           ].join('\r\n');
           sendCmd(msg);
@@ -231,7 +235,18 @@ async function dispatchEmail({ to, subject, html, text }) {
   return { delivered: false, provider: 'unconfigured' };
 }
 
+function escapeHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 export async function sendVerificationEmail(toEmail, username, code) {
+  const safeUser = escapeHtml(username);
+  const safeCode = escapeHtml(code);
   const subject = `${code} is your AetherVault verification code`;
   const text = `Hello ${username},\n\nYour AetherVault email verification code is: ${code}\n\nThis code expires in 15 minutes. Once verified, you can use this email address to recover your password anytime on aether-vault.com and aether-vault.net.\n\n— AetherVault`;
   const html = `
@@ -239,10 +254,10 @@ export async function sendVerificationEmail(toEmail, username, code) {
       <div style="font-size: 20px; font-weight: 800; color: #f59e0b; margin-bottom: 8px;">✨ AetherVault</div>
       <h2 style="font-size: 18px; color: #f8fafc; margin: 0 0 12px 0;">Verify your email address</h2>
       <p style="font-size: 14px; color: #94a3b8; line-height: 1.5; margin-bottom: 20px;">
-        Hi <strong style="color: #e2e8f0;">${username}</strong>, enter the 6-digit verification code below in AetherVault to verify your email address for password recovery:
+        Hi <strong style="color: #e2e8f0;">${safeUser}</strong>, enter the 6-digit verification code below in AetherVault to verify your email address for password recovery:
       </p>
       <div style="background: #0f172a; border: 1px solid #f59e0b; border-radius: 12px; padding: 16px; text-align: center; font-family: monospace; font-size: 28px; font-weight: 800; letter-spacing: 6px; color: #fbbf24; margin-bottom: 20px;">
-        ${code}
+        ${safeCode}
       </div>
       <p style="font-size: 12px; color: #64748b; margin: 0;">
         This code expires in 15 minutes. If you did not create an AetherVault account, you can safely ignore this email.
@@ -253,6 +268,8 @@ export async function sendVerificationEmail(toEmail, username, code) {
 }
 
 export async function sendPasswordResetEmail(toEmail, username, code) {
+  const safeUser = escapeHtml(username);
+  const safeCode = escapeHtml(code);
   const subject = `${code} is your AetherVault password recovery code`;
   const text = `Hello ${username},\n\nWe received a request to reset the password for your AetherVault account (${username}).\n\nYour 6-digit password recovery code is: ${code}\n\nThis code expires in 15 minutes. Enter this code on the AetherVault Sign-In screen to set a new password.\n\n— AetherVault`;
   const html = `
@@ -260,10 +277,10 @@ export async function sendPasswordResetEmail(toEmail, username, code) {
       <div style="font-size: 20px; font-weight: 800; color: #f59e0b; margin-bottom: 8px;">✨ AetherVault</div>
       <h2 style="font-size: 18px; color: #f8fafc; margin: 0 0 12px 0;">Password Recovery Code</h2>
       <p style="font-size: 14px; color: #94a3b8; line-height: 1.5; margin-bottom: 20px;">
-        Hi <strong style="color: #e2e8f0;">${username}</strong>, use the 6-digit recovery code below to reset the password for your AetherVault account:
+        Hi <strong style="color: #e2e8f0;">${safeUser}</strong>, use the 6-digit recovery code below to reset the password for your AetherVault account:
       </p>
       <div style="background: #0f172a; border: 1px solid #38bdf8; border-radius: 12px; padding: 16px; text-align: center; font-family: monospace; font-size: 28px; font-weight: 800; letter-spacing: 6px; color: #38bdf8; margin-bottom: 20px;">
-        ${code}
+        ${safeCode}
       </div>
       <p style="font-size: 12px; color: #64748b; margin: 0;">
         This recovery code expires in 15 minutes. If you did not request a password reset, your vault remains secure and no changes have been made.

@@ -4,6 +4,16 @@ const BASIC_LANDS = new Set([
   'snow-covered mountain', 'snow-covered forest'
 ]);
 
+const RECENTLY_UNBANNED_IN_COMMANDER = new Set([
+  'griselbrand',
+  'sylvan primordial',
+  'gifts ungiven',
+  'sway of the stars',
+  'braids, cabal minion',
+  'coalition victory',
+  'panoptic mirror'
+]);
+
 const PIP_REGEX_ENTRIES = [
   ['W', /\{[^}]*W[^}]*\}/g],
   ['U', /\{[^}]*U[^}]*\}/g],
@@ -192,16 +202,17 @@ export function analyzeAndValidateDeck(deck, deckCards, inventoryRows, allDeckUs
   const reservedForPriorDecksByName = new Map();
   const ownedByScryfall = new Map();
   const thisDeckId = Number(deck.id);
-  const thisDeckTag = `Deck #${thisDeckId}`;
   for (const item of inventoryRows) {
     const key = (item.name || '').toLowerCase();
     const front = key.split('//')[0].trim();
     const q = Number(item.quantity || 0);
     const notesStr = String(item.notes || '');
-    const isReservedForThis = notesStr.includes(thisDeckTag) || (deck.name && item.location === deck.name);
-    const otherMatch = !isReservedForThis ? notesStr.match(/Deck #(\d+)/) : null;
-    const isReservedForOther = Boolean(otherMatch);
-    const otherDeckId = otherMatch ? Number(otherMatch[1]) : null;
+    const deckTagMatch = notesStr.match(/Deck #(\d+)\b/);
+    const taggedDeckId = deckTagMatch ? Number(deckTagMatch[1]) : null;
+    const isReservedForThis =
+      taggedDeckId === thisDeckId || (taggedDeckId === null && Boolean(deck.name && item.location === deck.name));
+    const isReservedForOther = !isReservedForThis && taggedDeckId !== null;
+    const otherDeckId = isReservedForOther ? taggedDeckId : null;
 
     ownedByName.set(key, (ownedByName.get(key) || 0) + q);
     if (front && front !== key) {
@@ -300,22 +311,25 @@ export function analyzeAndValidateDeck(deck, deckCards, inventoryRows, allDeckUs
         message: `Deck has ${commanderCount} cards in the Commander zone (max 1, or 2 with Partner / Background / Doctor's Companion).`
       });
     } else if (commanderCount === 2) {
-      const hasPartnerOrBg = commanders.some(c => {
-        const ot = String(c.oracle_text || '').toLowerCase();
-        const tl = String(c.type_line || '').toLowerCase();
-        return (
-          ot.includes('partner') ||
-          ot.includes('choose a background') ||
-          ot.includes('friends forever') ||
-          ot.includes("doctor's companion") ||
-          tl.includes('background')
-        );
-      });
-      if (!hasPartnerOrBg) {
+      const [c1, c2] = commanders;
+      const ot1 = String(c1?.oracle_text || '').toLowerCase();
+      const ot2 = String(c2?.oracle_text || '').toLowerCase();
+      const tl1 = String(c1?.type_line || '').toLowerCase();
+      const tl2 = String(c2?.type_line || '').toLowerCase();
+      const bothPartner = ot1.includes('partner') && ot2.includes('partner');
+      const bothFriendsForever = ot1.includes('friends forever') && ot2.includes('friends forever');
+      const validBackgroundPair =
+        (ot1.includes('choose a background') && tl2.includes('background')) ||
+        (ot2.includes('choose a background') && tl1.includes('background'));
+      const validDoctorPair =
+        (ot1.includes("doctor's companion") && tl2.includes('time lord doctor')) ||
+        (ot2.includes("doctor's companion") && tl1.includes('time lord doctor'));
+      const isValidPair = bothPartner || bothFriendsForever || validBackgroundPair || validDoctorPair;
+      if (!isValidPair) {
         warnings.push({
           type: 'warning',
           category: 'Partner Pairing Check',
-          message: '2 Commanders assigned, but neither card has Partner, Choose a Background, Friends Forever, or Doctor’s Companion.'
+          message: '2 Commanders assigned, but they do not form a matching Partner, Background, Friends Forever, or Doctor’s Companion pair.'
         });
       }
     }
@@ -487,9 +501,16 @@ export function analyzeAndValidateDeck(deck, deckCards, inventoryRows, allDeckUs
       });
     }
 
-    // Format legality check
+    // Format legality check (respects recent WotC Commander unbans even if local Scryfall cache is older)
     if (format !== 'freeform' && dc.legalities && Object.keys(dc.legalities).length > 0) {
-      const status = dc.legalities[format];
+      let status = dc.legalities[format];
+      if (
+        format === 'commander' &&
+        status === 'banned' &&
+        (RECENTLY_UNBANNED_IN_COMMANDER.has(lowerName) || RECENTLY_UNBANNED_IN_COMMANDER.has(frontName))
+      ) {
+        status = 'legal';
+      }
       if (status && status !== 'legal' && status !== 'restricted') {
         issues.push({
           type: 'error',

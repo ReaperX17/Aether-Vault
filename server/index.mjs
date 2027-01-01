@@ -60,7 +60,7 @@ function getCachedOwnedMap(userId) {
     return cached.map;
   }
   const invCounts = db
-    .prepare(`SELECT LOWER(name) as lname, SUM(quantity) as qty FROM inventory WHERE COALESCE(user_id, 1) = ? GROUP BY LOWER(name)`)
+    .prepare(`SELECT LOWER(name) as lname, SUM(quantity) as qty FROM inventory WHERE user_id = ? GROUP BY LOWER(name)`)
     .all(userId);
   const map = new Map(invCounts.map(r => [r.lname, r.qty]));
   cachedOwnedMapByUser.set(userId, { version: dataCacheVersion, map });
@@ -246,7 +246,11 @@ function parseCookies(cookieHeader = '') {
     if (idx > 0) {
       const k = part.slice(0, idx).trim();
       const v = part.slice(idx + 1).trim();
-      out[k] = decodeURIComponent(v);
+      try {
+        out[k] = decodeURIComponent(v);
+      } catch {
+        out[k] = v;
+      }
     }
   }
   return out;
@@ -373,7 +377,7 @@ function resolveRequestAuth(req, url) {
 
 function getOwnedDeck(deckId, userId) {
   return db
-    .prepare(`SELECT * FROM decks WHERE id = ? AND COALESCE(user_id, 1) = ?`)
+    .prepare(`SELECT * FROM decks WHERE id = ? AND user_id = ?`)
     .get(Number(deckId), Number(userId));
 }
 
@@ -444,13 +448,18 @@ function getSingleUserWithStats(userId) {
 function readJsonBody(req) {
   return new Promise((resolve, reject) => {
     let data = '';
+    let aborted = false;
     req.on('data', chunk => {
+      if (aborted) return;
       data += chunk;
       if (data.length > 15 * 1024 * 1024) {
+        aborted = true;
+        req.destroy();
         reject(new Error('Payload too large (max 15 MB)'));
       }
     });
     req.on('end', () => {
+      if (aborted) return;
       if (!data) return resolve({});
       try {
         resolve(JSON.parse(data));
@@ -458,7 +467,9 @@ function readJsonBody(req) {
         reject(new Error('Invalid JSON payload'));
       }
     });
-    req.on('error', reject);
+    req.on('error', err => {
+      if (!aborted) reject(err);
+    });
   });
 }
 
@@ -477,8 +488,18 @@ function getSecurityHeaders(isPublic = false) {
   return headers;
 }
 
+function isCacheMutatingPath(pathname = '') {
+  return !pathname.startsWith('/api/auth/') && !pathname.startsWith('/api/scryfall/');
+}
+
 function sendJson(res, status, payload, extraHeaders = {}) {
-  if (res.__reqMethod && res.__reqMethod !== 'GET' && status >= 200 && status < 300) {
+  if (
+    res.__reqMethod &&
+    res.__reqMethod !== 'GET' &&
+    status >= 200 &&
+    status < 300 &&
+    isCacheMutatingPath(res.__reqPath || '')
+  ) {
     invalidateDataCache(res.__reqPath || 'mutation', true, res.__clientId || null);
   }
   const rawBody = JSON.stringify(payload);
@@ -524,7 +545,7 @@ function getAllActiveDeckUsages(userId = 1) {
       COALESCE(dc.force_buy, 0) as force_buy
     FROM deck_cards dc
     JOIN decks d ON dc.deck_id = d.id
-    WHERE COALESCE(d.user_id, 1) = ? AND dc.board IN ('commander', 'mainboard', 'sideboard')
+    WHERE d.user_id = ? AND dc.board IN ('commander', 'mainboard', 'sideboard')
     ORDER BY dc.deck_id ASC, dc.id ASC
   `).all(userId);
 }
@@ -553,7 +574,7 @@ function getAllInventoryEnriched(userId = 1) {
       c.legalities, c.produced_mana, c.power, c.toughness, c.keywords
     FROM inventory i
     LEFT JOIN cards_cache c ON i.scryfall_id = c.scryfall_id
-    WHERE COALESCE(i.user_id, 1) = ?
+    WHERE i.user_id = ?
     ORDER BY i.updated_at DESC, i.id DESC
   `).all(userId);
 
@@ -634,7 +655,7 @@ async function handleApi(req, res, url) {
   res.__clientId = typeof req.headers['x-client-id'] === 'string' ? req.headers['x-client-id'] : null;
   res.__acceptGzip = String(req.headers['accept-encoding'] || '').includes('gzip');
 
-  if (method !== 'GET') {
+  if (method !== 'GET' && isCacheMutatingPath(pathname)) {
     invalidateDataCache(pathname, false, res.__clientId);
   }
 
@@ -1283,14 +1304,14 @@ async function handleApi(req, res, url) {
       const inventoryRows = db
         .prepare(
           `SELECT scryfall_id, name, set_code, collector_number, quantity, finish, condition, language, location, purchase_price, notes, created_at
-           FROM inventory WHERE COALESCE(user_id, 1) = ? ORDER BY id ASC`
+           FROM inventory WHERE user_id = ? ORDER BY id ASC`
         )
         .all(userId);
       const folderRows = db
-        .prepare(`SELECT name FROM deck_folders WHERE COALESCE(user_id, 1) = ? ORDER BY name ASC`)
+        .prepare(`SELECT name FROM deck_folders WHERE user_id = ? ORDER BY name ASC`)
         .all(userId);
       const deckRows = db
-        .prepare(`SELECT * FROM decks WHERE COALESCE(user_id, 1) = ? ORDER BY id ASC`)
+        .prepare(`SELECT * FROM decks WHERE user_id = ? ORDER BY id ASC`)
         .all(userId);
       const decksWithCards = deckRows.map(d => {
         const cards = db
@@ -1338,13 +1359,13 @@ async function handleApi(req, res, url) {
       db.exec('BEGIN TRANSACTION');
       try {
         if (replaceExisting) {
-          const userDecks = db.prepare(`SELECT id FROM decks WHERE COALESCE(user_id, 1) = ?`).all(userId);
+          const userDecks = db.prepare(`SELECT id FROM decks WHERE user_id = ?`).all(userId);
           for (const d of userDecks) {
             db.prepare(`DELETE FROM deck_cards WHERE deck_id = ?`).run(d.id);
           }
-          db.prepare(`DELETE FROM decks WHERE COALESCE(user_id, 1) = ?`).run(userId);
-          db.prepare(`DELETE FROM deck_folders WHERE COALESCE(user_id, 1) = ?`).run(userId);
-          db.prepare(`DELETE FROM inventory WHERE COALESCE(user_id, 1) = ?`).run(userId);
+          db.prepare(`DELETE FROM decks WHERE user_id = ?`).run(userId);
+          db.prepare(`DELETE FROM deck_folders WHERE user_id = ?`).run(userId);
+          db.prepare(`DELETE FROM inventory WHERE user_id = ?`).run(userId);
         }
 
         if (Array.isArray(backup.folders)) {
@@ -1594,15 +1615,15 @@ async function handleApi(req, res, url) {
         if (!auth.isPublic && targetUserId === 1) {
           return sendJson(res, 400, { error: 'Cannot delete the Primary Owner profile (#1) on local desktop.' });
         }
-        const userDecks = db.prepare(`SELECT id FROM decks WHERE COALESCE(user_id, 1) = ?`).all(targetUserId);
+        const userDecks = db.prepare(`SELECT id FROM decks WHERE user_id = ?`).all(targetUserId);
         db.exec('BEGIN TRANSACTION');
         try {
           for (const d of userDecks) {
             db.prepare(`DELETE FROM deck_cards WHERE deck_id = ?`).run(d.id);
           }
-          db.prepare(`DELETE FROM decks WHERE COALESCE(user_id, 1) = ?`).run(targetUserId);
-          db.prepare(`DELETE FROM deck_folders WHERE COALESCE(user_id, 1) = ?`).run(targetUserId);
-          db.prepare(`DELETE FROM inventory WHERE COALESCE(user_id, 1) = ?`).run(targetUserId);
+          db.prepare(`DELETE FROM decks WHERE user_id = ?`).run(targetUserId);
+          db.prepare(`DELETE FROM deck_folders WHERE user_id = ?`).run(targetUserId);
+          db.prepare(`DELETE FROM inventory WHERE user_id = ?`).run(targetUserId);
           db.prepare(`DELETE FROM user_sessions WHERE user_id = ?`).run(targetUserId);
           db.prepare(`DELETE FROM users WHERE id = ?`).run(targetUserId);
           db.exec('COMMIT');
@@ -1659,7 +1680,7 @@ async function handleApi(req, res, url) {
 
       // Viewer's own inventory map (by card name) to show "You own X% of this deck!" on any community deck
       const viewerInvRows = db
-        .prepare(`SELECT LOWER(name) as lname, SUM(quantity) as qty FROM inventory WHERE COALESCE(user_id, 1) = ? GROUP BY LOWER(name)`)
+        .prepare(`SELECT LOWER(name) as lname, SUM(quantity) as qty FROM inventory WHERE user_id = ? GROUP BY LOWER(name)`)
         .all(userId);
       const viewerOwnedByName = new Map();
       for (const r of viewerInvRows) {
@@ -1808,18 +1829,22 @@ async function handleApi(req, res, url) {
       const followingCount =
         db.prepare(`SELECT COUNT(*) as cnt FROM user_follows WHERE follower_id = ?`).get(targetUserId)?.cnt || 0;
 
-      // Read-only enriched inventory of target user
-      const targetInventory = getAllInventoryEnriched(targetUserId);
+      // Read-only enriched inventory of target user (strip private purchase_price & personal notes for other viewers)
+      const isSelfViewer = targetUser.id === userId;
+      const rawTargetInventory = getAllInventoryEnriched(targetUserId);
       let totalTcg = 0;
       let totalCkRetail = 0;
-      for (const item of targetInventory) {
+      const targetInventory = rawTargetInventory.map(item => {
         totalTcg += item.total_tcg || 0;
         totalCkRetail += item.total_ck_retail || 0;
-      }
+        if (isSelfViewer) return item;
+        const { purchase_price: _pp, notes: _notes, ...publicItem } = item;
+        return { ...publicItem, purchase_price: null, notes: '' };
+      });
 
       // Viewer's own inventory names for comparison
       const viewerInvRows = db
-        .prepare(`SELECT LOWER(name) as lname, SUM(quantity) as qty FROM inventory WHERE COALESCE(user_id, 1) = ? GROUP BY LOWER(name)`)
+        .prepare(`SELECT LOWER(name) as lname, SUM(quantity) as qty FROM inventory WHERE user_id = ? GROUP BY LOWER(name)`)
         .all(userId);
       const viewerOwnedByName = new Map();
       for (const r of viewerInvRows) {
@@ -1832,7 +1857,7 @@ async function handleApi(req, res, url) {
 
       // Target user's decks
       const rawDecks = db
-        .prepare(`SELECT * FROM decks WHERE COALESCE(user_id, 1) = ? ORDER BY updated_at DESC, id DESC`)
+        .prepare(`SELECT * FROM decks WHERE user_id = ? ORDER BY updated_at DESC, id DESC`)
         .all(targetUserId);
       const targetDecks = rawDecks.map(d => {
         const cards = getDeckCardsEnriched(d.id);
@@ -1921,7 +1946,7 @@ async function handleApi(req, res, url) {
       const cards = getDeckCardsEnriched(targetDeckId);
       // Compare against the VIEWER'S own inventory so the viewer can see which cards of this deck they already own!
       const viewerInvRows = db
-        .prepare(`SELECT scryfall_id, name, quantity, finish, location, notes FROM inventory WHERE COALESCE(user_id, 1) = ?`)
+        .prepare(`SELECT scryfall_id, name, quantity, finish, location, notes FROM inventory WHERE user_id = ?`)
         .all(userId);
       const viewerUsages = getAllActiveDeckUsages(userId);
       const deckObj = {
@@ -2147,7 +2172,7 @@ async function handleApi(req, res, url) {
       const cleanNotes = String(notes || '').trim();
       const existing = db.prepare(`
         SELECT id, quantity FROM inventory
-        WHERE COALESCE(user_id, 1) = ? AND scryfall_id = ? AND finish = ? AND condition = ? AND language = ? AND location = ? AND COALESCE(notes, '') = ?
+        WHERE user_id = ? AND scryfall_id = ? AND finish = ? AND condition = ? AND language = ? AND location = ? AND COALESCE(notes, '') = ?
       `).get(userId, card.scryfall_id, finish, condition, language, location, cleanNotes);
 
       if (existing) {
@@ -2182,11 +2207,11 @@ async function handleApi(req, res, url) {
       const { ids = [], location = null, clearAll = false } = body;
 
       if (clearAll) {
-        db.prepare(`DELETE FROM inventory WHERE COALESCE(user_id, 1) = ?`).run(userId);
+        db.prepare(`DELETE FROM inventory WHERE user_id = ?`).run(userId);
       } else if (location && location !== 'ALL') {
-        db.prepare(`DELETE FROM inventory WHERE COALESCE(user_id, 1) = ? AND location = ?`).run(userId, location);
+        db.prepare(`DELETE FROM inventory WHERE user_id = ? AND location = ?`).run(userId, location);
       } else if (Array.isArray(ids) && ids.length > 0) {
-        const delStmt = db.prepare(`DELETE FROM inventory WHERE id = ? AND COALESCE(user_id, 1) = ?`);
+        const delStmt = db.prepare(`DELETE FROM inventory WHERE id = ? AND user_id = ?`);
         db.exec('BEGIN TRANSACTION');
         try {
           for (const rawId of ids) {
@@ -2207,16 +2232,16 @@ async function handleApi(req, res, url) {
     if (invMatch) {
       const id = Number(invMatch[1]);
       if (method === 'DELETE') {
-        db.prepare(`DELETE FROM inventory WHERE id = ? AND COALESCE(user_id, 1) = ?`).run(id, userId);
+        db.prepare(`DELETE FROM inventory WHERE id = ? AND user_id = ?`).run(id, userId);
         return sendJson(res, 200, { items: getAllInventoryEnriched(userId) });
       }
       if (method === 'PATCH') {
         const body = await readJsonBody(req);
-        const existing = db.prepare(`SELECT * FROM inventory WHERE id = ? AND COALESCE(user_id, 1) = ?`).get(id, userId);
+        const existing = db.prepare(`SELECT * FROM inventory WHERE id = ? AND user_id = ?`).get(id, userId);
         if (!existing) return sendJson(res, 404, { error: 'Inventory item not found' });
 
         if (body.quantity !== undefined && Number(body.quantity) <= 0) {
-          db.prepare(`DELETE FROM inventory WHERE id = ? AND COALESCE(user_id, 1) = ?`).run(id, userId);
+          db.prepare(`DELETE FROM inventory WHERE id = ? AND user_id = ?`).run(id, userId);
           return sendJson(res, 200, { items: getAllInventoryEnriched(userId) });
         }
 
@@ -2307,9 +2332,9 @@ async function handleApi(req, res, url) {
         return sendJson(res, 200, cachedDecks.payload);
       }
 
-      const decks = db.prepare(`SELECT * FROM decks WHERE COALESCE(user_id, 1) = ? ORDER BY updated_at DESC, id DESC`).all(userId);
-      const folderRows = db.prepare(`SELECT name FROM deck_folders WHERE COALESCE(user_id, 1) = ? ORDER BY name COLLATE NOCASE ASC`).all(userId);
-      const invRows = db.prepare(`SELECT scryfall_id, name, quantity, finish, location, notes FROM inventory WHERE COALESCE(user_id, 1) = ?`).all(userId);
+      const decks = db.prepare(`SELECT * FROM decks WHERE user_id = ? ORDER BY updated_at DESC, id DESC`).all(userId);
+      const folderRows = db.prepare(`SELECT name FROM deck_folders WHERE user_id = ? ORDER BY name COLLATE NOCASE ASC`).all(userId);
+      const invRows = db.prepare(`SELECT scryfall_id, name, quantity, finish, location, notes FROM inventory WHERE user_id = ?`).all(userId);
       const allUsages = getAllActiveDeckUsages(userId);
 
       const folderSet = new Set(folderRows.map(r => r.name));
@@ -2423,9 +2448,9 @@ async function handleApi(req, res, url) {
         if (!cleanName) return sendJson(res, 400, { error: 'Folder name required' });
 
         if (oldName && oldName.trim() && oldName.trim() !== cleanName) {
-          db.prepare(`DELETE FROM deck_folders WHERE name = ? AND COALESCE(user_id, 1) = ?`).run(oldName.trim(), userId);
+          db.prepare(`DELETE FROM deck_folders WHERE name = ? AND user_id = ?`).run(oldName.trim(), userId);
           db.prepare(`INSERT OR IGNORE INTO deck_folders (name, user_id) VALUES (?, ?)`).run(cleanName, userId);
-          db.prepare(`UPDATE decks SET folder = ?, updated_at = CURRENT_TIMESTAMP WHERE folder = ? AND COALESCE(user_id, 1) = ?`).run(
+          db.prepare(`UPDATE decks SET folder = ?, updated_at = CURRENT_TIMESTAMP WHERE folder = ? AND user_id = ?`).run(
             cleanName,
             oldName.trim(),
             userId
@@ -2442,15 +2467,15 @@ async function handleApi(req, res, url) {
         const cleanName = (name || '').trim();
         if (!cleanName) return sendJson(res, 400, { error: 'Folder name required' });
 
-        db.prepare(`DELETE FROM deck_folders WHERE name = ? AND COALESCE(user_id, 1) = ?`).run(cleanName, userId);
+        db.prepare(`DELETE FROM deck_folders WHERE name = ? AND user_id = ?`).run(cleanName, userId);
         if (deleteDecksInside) {
-          const decksInFolder = db.prepare(`SELECT id FROM decks WHERE folder = ? AND COALESCE(user_id, 1) = ?`).all(cleanName, userId);
+          const decksInFolder = db.prepare(`SELECT id FROM decks WHERE folder = ? AND user_id = ?`).all(cleanName, userId);
           for (const d of decksInFolder) {
             db.prepare(`DELETE FROM deck_cards WHERE deck_id = ?`).run(d.id);
           }
-          db.prepare(`DELETE FROM decks WHERE folder = ? AND COALESCE(user_id, 1) = ?`).run(cleanName, userId);
+          db.prepare(`DELETE FROM decks WHERE folder = ? AND user_id = ?`).run(cleanName, userId);
         } else {
-          db.prepare(`UPDATE decks SET folder = 'Uncategorized', updated_at = CURRENT_TIMESTAMP WHERE folder = ? AND COALESCE(user_id, 1) = ?`).run(
+          db.prepare(`UPDATE decks SET folder = 'Uncategorized', updated_at = CURRENT_TIMESTAMP WHERE folder = ? AND user_id = ?`).run(
             cleanName,
             userId
           );
@@ -2469,7 +2494,7 @@ async function handleApi(req, res, url) {
       }
 
       if (Array.isArray(ids) && ids.length > 0) {
-        const stmt = db.prepare(`UPDATE decks SET folder = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND COALESCE(user_id, 1) = ?`);
+        const stmt = db.prepare(`UPDATE decks SET folder = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND user_id = ?`);
         db.exec('BEGIN TRANSACTION');
         try {
           for (const rawId of ids) {
@@ -2490,14 +2515,14 @@ async function handleApi(req, res, url) {
       const { ids = [], clearAll = false } = body;
 
       if (clearAll) {
-        const userDecks = db.prepare(`SELECT id FROM decks WHERE COALESCE(user_id, 1) = ?`).all(userId);
+        const userDecks = db.prepare(`SELECT id FROM decks WHERE user_id = ?`).all(userId);
         for (const d of userDecks) {
           db.prepare(`DELETE FROM deck_cards WHERE deck_id = ?`).run(d.id);
         }
-        db.prepare(`DELETE FROM decks WHERE COALESCE(user_id, 1) = ?`).run(userId);
+        db.prepare(`DELETE FROM decks WHERE user_id = ?`).run(userId);
       } else if (Array.isArray(ids) && ids.length > 0) {
         const delCardsStmt = db.prepare(`DELETE FROM deck_cards WHERE deck_id = ?`);
-        const delDeckStmt = db.prepare(`DELETE FROM decks WHERE id = ? AND COALESCE(user_id, 1) = ?`);
+        const delDeckStmt = db.prepare(`DELETE FROM decks WHERE id = ? AND user_id = ?`);
         db.exec('BEGIN TRANSACTION');
         try {
           for (const rawId of ids) {
@@ -2529,10 +2554,14 @@ async function handleApi(req, res, url) {
 
       const selectCacheById = db.prepare(`SELECT * FROM cards_cache WHERE scryfall_id = ?`);
       const selectCacheByName = db.prepare(`SELECT * FROM cards_cache WHERE LOWER(name) = LOWER(?) LIMIT 1`);
-      const selectDeckCardById = db.prepare(`SELECT * FROM deck_cards WHERE id = ?`);
+      const selectOwnedDeckCardById = db.prepare(`
+        SELECT dc.* FROM deck_cards dc
+        JOIN decks d ON d.id = dc.deck_id
+        WHERE dc.id = ? AND d.user_id = ?
+      `);
       const selectExistingInv = db.prepare(`
         SELECT id, quantity FROM inventory
-        WHERE COALESCE(user_id, 1) = ? AND scryfall_id = ? AND finish = ? AND condition = ? AND language = ? AND location = ? AND COALESCE(notes, '') = ?
+        WHERE user_id = ? AND scryfall_id = ? AND finish = ? AND condition = ? AND language = ? AND location = ? AND COALESCE(notes, '') = ?
       `);
       const updateInvQty = db.prepare(`UPDATE inventory SET quantity = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`);
       const insertInvRow = db.prepare(`
@@ -2545,7 +2574,10 @@ async function handleApi(req, res, url) {
       try {
         for (const rawItem of items) {
           const qty = Math.max(1, Number(rawItem.quantity ?? rawItem.missing_qty ?? 1));
-          const targetDeckId = rawItem.deck_id ?? deckId ?? null;
+          const requestedDeckId = rawItem.deck_id ?? deckId ?? null;
+          const targetDeckId = requestedDeckId && getOwnedDeck(Number(requestedDeckId), userId)
+            ? Number(requestedDeckId)
+            : null;
           const finish = rawItem.finish || 'nonfoil';
           const location = rawItem.location || 'Commander Box';
           const notes = targetDeckId ? `Deck #${targetDeckId}` : String(rawItem.notes || '').trim();
@@ -2554,10 +2586,12 @@ async function handleApi(req, res, url) {
           let cardName = rawItem.name || '';
           let setCode = rawItem.set_code || '';
           let collectorNumber = rawItem.collector_number || '';
+          let verifiedDeckCardId = null;
 
           if (rawItem.deck_card_id) {
-            const dcRow = selectDeckCardById.get(Number(rawItem.deck_card_id));
+            const dcRow = selectOwnedDeckCardById.get(Number(rawItem.deck_card_id), userId);
             if (dcRow) {
+              verifiedDeckCardId = dcRow.id;
               scryfallId = scryfallId || dcRow.scryfall_id;
               cardName = cardName || dcRow.name;
             }
@@ -2590,11 +2624,11 @@ async function handleApi(req, res, url) {
           } else {
             insertInvRow.run(userId, scryfallId, cardName, setCode, collectorNumber, qty, finish, location, notes);
           }
-          if (rawItem.deck_card_id) {
-            db.prepare(`UPDATE deck_cards SET force_buy = 0 WHERE id = ?`).run(Number(rawItem.deck_card_id));
+          if (verifiedDeckCardId) {
+            db.prepare(`UPDATE deck_cards SET force_buy = 0 WHERE id = ?`).run(verifiedDeckCardId);
           } else if (targetDeckId && cardName) {
             db.prepare(`UPDATE deck_cards SET force_buy = 0 WHERE deck_id = ? AND LOWER(name) = LOWER(?)`).run(
-              Number(targetDeckId),
+              targetDeckId,
               cardName
             );
           }
@@ -2612,7 +2646,7 @@ async function handleApi(req, res, url) {
         const deckRow = db.prepare(`SELECT * FROM decks WHERE id = ?`).get(numDeckId);
         if (deckRow) {
           const cards = getDeckCardsEnriched(numDeckId);
-          const invRows = db.prepare(`SELECT scryfall_id, name, quantity, finish, location, notes FROM inventory WHERE COALESCE(user_id, 1) = ?`).all(userId);
+          const invRows = db.prepare(`SELECT scryfall_id, name, quantity, finish, location, notes FROM inventory WHERE user_id = ?`).all(userId);
           const allUsages = getAllActiveDeckUsages(userId);
           const deck = {
             ...deckRow,
@@ -2649,7 +2683,7 @@ async function handleApi(req, res, url) {
 
       if (method === 'GET') {
         const cards = getDeckCardsEnriched(deckId);
-        const invRows = db.prepare(`SELECT scryfall_id, name, quantity, finish, location, notes FROM inventory WHERE COALESCE(user_id, 1) = ?`).all(userId);
+        const invRows = db.prepare(`SELECT scryfall_id, name, quantity, finish, location, notes FROM inventory WHERE user_id = ?`).all(userId);
         const allUsages = getAllActiveDeckUsages(userId);
         const deck = {
           ...deckRow,
@@ -2687,7 +2721,7 @@ async function handleApi(req, res, url) {
             cover_image = ?,
             tags = ?,
             updated_at = CURRENT_TIMESTAMP
-          WHERE id = ? AND COALESCE(user_id, 1) = ?
+          WHERE id = ? AND user_id = ?
         `).run(
           body.name ?? deckRow.name,
           body.format ?? deckRow.format,
@@ -2703,7 +2737,7 @@ async function handleApi(req, res, url) {
 
       if (method === 'DELETE') {
         db.prepare(`DELETE FROM deck_cards WHERE deck_id = ?`).run(deckId);
-        db.prepare(`DELETE FROM decks WHERE id = ? AND COALESCE(user_id, 1) = ?`).run(deckId, userId);
+        db.prepare(`DELETE FROM decks WHERE id = ? AND user_id = ?`).run(deckId, userId);
         return sendJson(res, 200, { ok: true });
       }
     }
@@ -2876,7 +2910,7 @@ async function handleApi(req, res, url) {
       let deckDetail = null;
       if (updatedDeckRow) {
         const cards = getDeckCardsEnriched(deckId);
-        const invRows = db.prepare(`SELECT scryfall_id, name, quantity, finish, location, notes FROM inventory WHERE COALESCE(user_id, 1) = ?`).all(userId);
+        const invRows = db.prepare(`SELECT scryfall_id, name, quantity, finish, location, notes FROM inventory WHERE user_id = ?`).all(userId);
         const allUsages = getAllActiveDeckUsages(userId);
         const deckObj = {
           ...updatedDeckRow,
@@ -2904,14 +2938,40 @@ async function handleApi(req, res, url) {
     if (deckCardItemMatch) {
       const deckId = Number(deckCardItemMatch[1]);
       const cardRowId = Number(deckCardItemMatch[2]);
-      if (!getOwnedDeck(deckId, userId)) {
+      const ownedDeckRow = getOwnedDeck(deckId, userId);
+      if (!ownedDeckRow) {
         return sendJson(res, 404, { error: 'Deck not found in your vault.' });
       }
+
+      const buildUpdatedDeckDetail = () => {
+        cachedDeckCardsById.delete(deckId);
+        const updatedDeckRow = db.prepare(`SELECT * FROM decks WHERE id = ?`).get(deckId);
+        if (!updatedDeckRow) return null;
+        const cards = getDeckCardsEnriched(deckId);
+        const invRows = db.prepare(`SELECT scryfall_id, name, quantity, finish, location, notes FROM inventory WHERE user_id = ?`).all(userId);
+        const allUsages = getAllActiveDeckUsages(userId);
+        const deckObj = {
+          ...updatedDeckRow,
+          color_identity: safeParse(updatedDeckRow.color_identity, []),
+          tags: safeParse(updatedDeckRow.tags, [])
+        };
+        const analysis = analyzeAndValidateDeck(deckObj, cards, invRows, allUsages);
+        return {
+          deck: {
+            ...deckObj,
+            color_identity: analysis.stats.commanderColorIdentity.length > 0
+              ? analysis.stats.commanderColorIdentity
+              : deckObj.color_identity
+          },
+          cards,
+          analysis
+        };
+      };
 
       if (method === 'DELETE') {
         db.prepare(`DELETE FROM deck_cards WHERE id = ? AND deck_id = ?`).run(cardRowId, deckId);
         db.prepare(`UPDATE decks SET updated_at = CURRENT_TIMESTAMP WHERE id = ?`).run(deckId);
-        return sendJson(res, 200, { ok: true });
+        return sendJson(res, 200, { ok: true, deckDetail: buildUpdatedDeckDetail() });
       }
 
       if (method === 'PATCH') {
@@ -2922,7 +2982,7 @@ async function handleApi(req, res, url) {
         if (body.quantity !== undefined && Number(body.quantity) <= 0) {
           db.prepare(`DELETE FROM deck_cards WHERE id = ?`).run(cardRowId);
           db.prepare(`UPDATE decks SET updated_at = CURRENT_TIMESTAMP WHERE id = ?`).run(deckId);
-          return sendJson(res, 200, { ok: true });
+          return sendJson(res, 200, { ok: true, deckDetail: buildUpdatedDeckDetail() });
         }
 
         if (body.newCard) {
@@ -2935,11 +2995,17 @@ async function handleApi(req, res, url) {
         const nextFinish = body.finish ?? row.finish;
         const nextForceBuy = body.force_buy !== undefined ? (body.force_buy ? 1 : 0) : (row.force_buy || 0);
 
-        // Check if moving to a board that already has this scryfall_id or same card name (when moving to commander)
-        const conflict = db.prepare(`
-          SELECT id, quantity, COALESCE(force_buy, 0) as force_buy FROM deck_cards
-          WHERE deck_id = ? AND (scryfall_id = ? OR LOWER(name) = LOWER(?)) AND board = ? AND id != ?
-        `).get(deckId, nextScryfall, row.name, nextBoard, cardRowId);
+        // Match by name only for Commander board (or Commander singleton format); in 60-card formats preserve distinct printings
+        const matchByName = nextBoard === 'commander' || ownedDeckRow.format === 'commander';
+        const conflict = matchByName
+          ? db.prepare(`
+              SELECT id, quantity, COALESCE(force_buy, 0) as force_buy FROM deck_cards
+              WHERE deck_id = ? AND (scryfall_id = ? OR LOWER(name) = LOWER(?)) AND board = ? AND id != ?
+            `).get(deckId, nextScryfall, row.name, nextBoard, cardRowId)
+          : db.prepare(`
+              SELECT id, quantity, COALESCE(force_buy, 0) as force_buy FROM deck_cards
+              WHERE deck_id = ? AND scryfall_id = ? AND board = ? AND id != ?
+            `).get(deckId, nextScryfall, nextBoard, cardRowId);
 
         if (nextBoard === 'commander') {
           // Ensure any duplicate copy of this card in mainboard/creatures is removed when promoted to Commander
@@ -3007,31 +3073,7 @@ async function handleApi(req, res, url) {
           db.prepare(`UPDATE decks SET updated_at = CURRENT_TIMESTAMP WHERE id = ?`).run(deckId);
         }
 
-        const updatedDeckRow = db.prepare(`SELECT * FROM decks WHERE id = ?`).get(deckId);
-        let deckDetail = null;
-        if (updatedDeckRow) {
-          const cards = getDeckCardsEnriched(deckId);
-          const invRows = db.prepare(`SELECT scryfall_id, name, quantity, finish, location, notes FROM inventory WHERE COALESCE(user_id, 1) = ?`).all(userId);
-          const allUsages = getAllActiveDeckUsages(userId);
-          const deckObj = {
-            ...updatedDeckRow,
-            color_identity: safeParse(updatedDeckRow.color_identity, []),
-            tags: safeParse(updatedDeckRow.tags, [])
-          };
-          const analysis = analyzeAndValidateDeck(deckObj, cards, invRows, allUsages);
-          deckDetail = {
-            deck: {
-              ...deckObj,
-              color_identity: analysis.stats.commanderColorIdentity.length > 0
-                ? analysis.stats.commanderColorIdentity
-                : deckObj.color_identity
-            },
-            cards,
-            analysis
-          };
-        }
-
-        return sendJson(res, 200, { ok: true, deckDetail });
+        return sendJson(res, 200, { ok: true, deckDetail: buildUpdatedDeckDetail() });
       }
     }
 
@@ -3197,7 +3239,7 @@ async function handleApi(req, res, url) {
 
         const selectInvExisting = db.prepare(`
           SELECT id, quantity FROM inventory
-          WHERE COALESCE(user_id, 1) = ? AND scryfall_id = ? AND finish = ? AND condition = ? AND location = ?
+          WHERE user_id = ? AND scryfall_id = ? AND finish = ? AND condition = ? AND language = ? AND location = ? AND COALESCE(notes, '') = ''
         `);
         const updateInvQty = db.prepare(`
           UPDATE inventory SET quantity = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?
@@ -3225,7 +3267,7 @@ async function handleApi(req, res, url) {
         try {
           if (replaceExisting) {
             if (target === 'inventory') {
-              db.prepare(`DELETE FROM inventory WHERE COALESCE(user_id, 1) = ?`).run(userId);
+              db.prepare(`DELETE FROM inventory WHERE user_id = ?`).run(userId);
             } else if (target === 'deck' && targetDeckId) {
               db.prepare(`DELETE FROM deck_cards WHERE deck_id = ?`).run(targetDeckId);
             }
@@ -3317,7 +3359,7 @@ async function handleApi(req, res, url) {
               const cond = item.condition || 'NM';
               const lang = item.language || 'EN';
 
-              const existing = selectInvExisting.get(userId, cardRow.scryfall_id, finish, cond, targetLoc);
+              const existing = selectInvExisting.get(userId, cardRow.scryfall_id, finish, cond, lang, targetLoc);
               if (existing) {
                 updateInvQty.run(existing.quantity + item.quantity, existing.id);
               } else {
@@ -3467,8 +3509,16 @@ async function startServer() {
       if (url.pathname.startsWith('/api/')) {
         return handleApi(req, res, url);
       }
+      let decodedPathname;
+      try {
+        decodedPathname = decodeURIComponent(url.pathname === '/' ? 'index.html' : url.pathname);
+      } catch {
+        res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('Bad Request');
+        return;
+      }
       const safeRelative = path
-        .normalize(decodeURIComponent(url.pathname === '/' ? 'index.html' : url.pathname))
+        .normalize(decodedPathname)
         .replace(/^(\.\.(\/|\\|$))+/, '')
         .replace(/^[/\\]+/, '');
       let filePath = path.resolve(distDir, safeRelative);

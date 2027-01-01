@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useId } from 'react';
 
 interface AetherVaultLogoProps {
   size?: 'sm' | 'md' | 'lg' | 'xl';
@@ -9,7 +9,13 @@ interface AetherVaultLogoProps {
   className?: string;
 }
 
-export const AetherVaultIconMark: React.FC<{ className?: string }> = ({ className = 'w-10 h-10' }) => (
+export const AetherVaultIconMark: React.FC<{ className?: string }> = ({ className = 'w-10 h-10' }) => {
+  const uid = useId();
+  const bgId = `${uid}-bg`;
+  const goldId = `${uid}-gold`;
+  const aetherId = `${uid}-aether`;
+  const cardId = `${uid}-card`;
+  return (
   <svg
     xmlns="http://www.w3.org/2000/svg"
     viewBox="0 0 128 128"
@@ -18,21 +24,21 @@ export const AetherVaultIconMark: React.FC<{ className?: string }> = ({ classNam
     aria-label="AetherVault Emblem"
   >
     <defs>
-      <linearGradient id="av-logo-bg" x1="12" y1="8" x2="116" y2="120" gradientUnits="userSpaceOnUse">
+      <linearGradient id={bgId} x1="12" y1="8" x2="116" y2="120" gradientUnits="userSpaceOnUse">
         <stop offset="0%" stopColor="#0f172a" />
         <stop offset="50%" stopColor="#020617" />
         <stop offset="100%" stopColor="#1e1b4b" />
       </linearGradient>
-      <linearGradient id="av-logo-gold" x1="16" y1="12" x2="112" y2="116" gradientUnits="userSpaceOnUse">
+      <linearGradient id={goldId} x1="16" y1="12" x2="112" y2="116" gradientUnits="userSpaceOnUse">
         <stop offset="0%" stopColor="#fde68a" />
         <stop offset="45%" stopColor="#f59e0b" />
         <stop offset="100%" stopColor="#b45309" />
       </linearGradient>
-      <linearGradient id="av-logo-aether" x1="36" y1="24" x2="92" y2="96" gradientUnits="userSpaceOnUse">
+      <linearGradient id={aetherId} x1="36" y1="24" x2="92" y2="96" gradientUnits="userSpaceOnUse">
         <stop offset="0%" stopColor="#38bdf8" />
         <stop offset="100%" stopColor="#6366f1" />
       </linearGradient>
-      <linearGradient id="av-logo-card" x1="26" y1="30" x2="64" y2="88" gradientUnits="userSpaceOnUse">
+      <linearGradient id={cardId} x1="26" y1="30" x2="64" y2="88" gradientUnits="userSpaceOnUse">
         <stop offset="0%" stopColor="#1e293b" />
         <stop offset="100%" stopColor="#0f172a" />
       </linearGradient>
@@ -41,8 +47,8 @@ export const AetherVaultIconMark: React.FC<{ className?: string }> = ({ classNam
     {/* Outer Arcane Vault Shield */}
     <path
       d="M64 6L114 28V70C114 98 92 115 64 122C36 115 14 98 14 70V28L64 6Z"
-      fill="url(#av-logo-bg)"
-      stroke="url(#av-logo-gold)"
+      fill={`url(#${bgId})`}
+      stroke={`url(#${goldId})`}
       strokeWidth="6"
       strokeLinejoin="round"
     />
@@ -64,7 +70,7 @@ export const AetherVaultIconMark: React.FC<{ className?: string }> = ({ classNam
         width="36"
         height="50"
         rx="5"
-        fill="url(#av-logo-card)"
+        fill={`url(#${cardId})`}
         stroke="#38bdf8"
         strokeWidth="2.5"
       />
@@ -79,7 +85,7 @@ export const AetherVaultIconMark: React.FC<{ className?: string }> = ({ classNam
         width="36"
         height="50"
         rx="5"
-        fill="url(#av-logo-card)"
+        fill={`url(#${cardId})`}
         stroke="#a855f7"
         strokeWidth="2.5"
       />
@@ -94,7 +100,7 @@ export const AetherVaultIconMark: React.FC<{ className?: string }> = ({ classNam
       height="56"
       rx="6"
       fill="#090d16"
-      stroke="url(#av-logo-gold)"
+      stroke={`url(#${goldId})`}
       strokeWidth="3.5"
     />
     <rect
@@ -103,7 +109,7 @@ export const AetherVaultIconMark: React.FC<{ className?: string }> = ({ classNam
       width="30"
       height="23"
       rx="3"
-      fill="url(#av-logo-aether)"
+      fill={`url(#${aetherId})`}
       fillOpacity="0.28"
       stroke="#fbbf24"
       strokeOpacity="0.5"
@@ -128,7 +134,8 @@ export const AetherVaultIconMark: React.FC<{ className?: string }> = ({ classNam
     <circle cx="76" cy="101" r="4.5" fill="#f43f5e" stroke="#f59e0b" strokeWidth="1.5" />
     <circle cx="88" cy="96" r="4.5" fill="#10b981" stroke="#a7f3d0" strokeWidth="1.5" />
   </svg>
-);
+  );
+};
 
 export const AetherVaultLogo: React.FC<AetherVaultLogoProps> = ({
   size = 'md',

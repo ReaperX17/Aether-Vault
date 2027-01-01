@@ -73,9 +73,18 @@ export const KeyboardQuickAddBar: React.FC<KeyboardQuickAddBarProps> = React.mem
   const setListRef = useRef<HTMLDivElement>(null);
   const localAbortRef = useRef<AbortController | null>(null);
   const searchAbortRef = useRef<AbortController | null>(null);
+  const printingsAbortRef = useRef<AbortController | null>(null);
   const searchReqIdRef = useRef<number>(0);
   const printingsReqIdRef = useRef<number>(0);
   const setFilterTextRef = useRef<string>('');
+
+  useEffect(() => {
+    return () => {
+      localAbortRef.current?.abort();
+      searchAbortRef.current?.abort();
+      printingsAbortRef.current?.abort();
+    };
+  }, []);
 
   const [activeStep, setActiveStep] = useState<'card' | 'set' | 'idle'>('idle');
 
@@ -381,13 +390,23 @@ export const KeyboardQuickAddBar: React.FC<KeyboardQuickAddBarProps> = React.mem
       return;
     }
 
+    printingsAbortRef.current?.abort();
+    const printingsController = new AbortController();
+    printingsAbortRef.current = printingsController;
+
     setLoadingPrintings(true);
     setPrintings([card]);
     try {
-      const res = await fetch(`/api/scryfall/printings?name=${encodeURIComponent(card.name)}`);
+      const res = await fetch(`/api/scryfall/printings?name=${encodeURIComponent(card.name)}`, {
+        signal: printingsController.signal
+      });
       const json = await res.json();
       if (reqId !== printingsReqIdRef.current) return;
       const list: MtgCard[] = Array.isArray(json.data) && json.data.length > 0 ? json.data : [card];
+      if (printingsMemoryCache.size >= 150) {
+        const oldestKey = printingsMemoryCache.keys().next().value;
+        if (oldestKey !== undefined) printingsMemoryCache.delete(oldestKey);
+      }
       printingsMemoryCache.set(key, list);
       setPrintings(list);
       // Only jump highlight to the default printing if the user hasn't started typing a set filter yet

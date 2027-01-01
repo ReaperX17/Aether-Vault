@@ -1,4 +1,4 @@
-import { db, upsertCardCache } from './db.mjs';
+import { db, upsertCardCache, onCardCacheUpsert } from './db.mjs';
 
 const SCRYFALL_HEADERS = {
   'User-Agent': 'AetherVaultMTGDeckbuilder/1.0',
@@ -924,7 +924,7 @@ export async function refreshCollectionPrices(userId = null) {
   const rows = userId
     ? db.prepare(`
         SELECT DISTINCT scryfall_id, name, set_code, collector_number FROM (
-          SELECT scryfall_id, name, set_code, collector_number FROM inventory WHERE COALESCE(user_id, 1) = ?
+          SELECT scryfall_id, name, set_code, collector_number FROM inventory WHERE user_id = ?
           UNION
           SELECT dc.scryfall_id, dc.name, '' as set_code, '' as collector_number
           FROM deck_cards dc
@@ -967,12 +967,16 @@ export async function refreshCollectionPrices(userId = null) {
  * Sync Card Kingdom API v2 Pricelist (https://api.cardkingdom.com/api/v2/pricelist)
  */
 export async function syncCardKingdomPricelist() {
-  const res = await fetch('https://api.cardkingdom.com/api/v2/pricelist', {
+  const fetchOpts = {
     headers: {
       'User-Agent': 'AetherVaultMTGDeckbuilder/1.0',
       'Accept': 'application/json'
     }
-  });
+  };
+  if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+    fetchOpts.signal = AbortSignal.timeout(45000);
+  }
+  const res = await fetch('https://api.cardkingdom.com/api/v2/pricelist', fetchOpts);
 
   if (!res.ok) {
     throw new Error(`Card Kingdom API returned status ${res.status}`);
@@ -1018,13 +1022,21 @@ export async function syncCardKingdomPricelist() {
     db.exec(`
       UPDATE cards_cache
       SET
-        ck_retail_nonfoil = COALESCE((SELECT price_retail FROM ck_prices WHERE ck_prices.scryfall_id = cards_cache.scryfall_id AND ck_prices.is_foil = 0), ck_retail_nonfoil),
-        ck_buylist_nonfoil = COALESCE((SELECT price_buy FROM ck_prices WHERE ck_prices.scryfall_id = cards_cache.scryfall_id AND ck_prices.is_foil = 0), ck_buylist_nonfoil),
-        ck_qty_nonfoil = COALESCE((SELECT qty_retail FROM ck_prices WHERE ck_prices.scryfall_id = cards_cache.scryfall_id AND ck_prices.is_foil = 0), ck_qty_nonfoil),
-        ck_retail_foil = COALESCE((SELECT price_retail FROM ck_prices WHERE ck_prices.scryfall_id = cards_cache.scryfall_id AND ck_prices.is_foil = 1), ck_retail_foil),
-        ck_buylist_foil = COALESCE((SELECT price_buy FROM ck_prices WHERE ck_prices.scryfall_id = cards_cache.scryfall_id AND ck_prices.is_foil = 1), ck_buylist_foil),
-        ck_qty_foil = COALESCE((SELECT qty_retail FROM ck_prices WHERE ck_prices.scryfall_id = cards_cache.scryfall_id AND ck_prices.is_foil = 1), ck_qty_foil),
+        ck_retail_nonfoil = COALESCE(ck.price_retail, cards_cache.ck_retail_nonfoil),
+        ck_buylist_nonfoil = COALESCE(ck.price_buy, cards_cache.ck_buylist_nonfoil),
+        ck_qty_nonfoil = COALESCE(ck.qty_retail, cards_cache.ck_qty_nonfoil),
         updated_at = CURRENT_TIMESTAMP
+      FROM ck_prices ck
+      WHERE ck.scryfall_id = cards_cache.scryfall_id AND ck.is_foil = 0;
+
+      UPDATE cards_cache
+      SET
+        ck_retail_foil = COALESCE(ck.price_retail, cards_cache.ck_retail_foil),
+        ck_buylist_foil = COALESCE(ck.price_buy, cards_cache.ck_buylist_foil),
+        ck_qty_foil = COALESCE(ck.qty_retail, cards_cache.ck_qty_foil),
+        updated_at = CURRENT_TIMESTAMP
+      FROM ck_prices ck
+      WHERE ck.scryfall_id = cards_cache.scryfall_id AND ck.is_foil = 1;
     `);
 
     db.prepare(`
@@ -1043,6 +1055,11 @@ export async function syncCardKingdomPricelist() {
 }
 
 const parsedCardJsonCache = new Map();
+const MAX_PARSED_CARD_JSON_CACHE = 15000;
+
+onCardCacheUpsert(scryfallId => {
+  parsedCardJsonCache.delete(scryfallId);
+});
 
 export function hydrateCardRow(row, options = {}) {
   if (!row) return null;
@@ -1058,6 +1075,10 @@ export function hydrateCardRow(row, options = {}) {
       legalities: null
     };
     if (sId && typeof row.colors === 'string') {
+      if (parsedCardJsonCache.size >= MAX_PARSED_CARD_JSON_CACHE) {
+        const oldestKey = parsedCardJsonCache.keys().next().value;
+        if (oldestKey !== undefined) parsedCardJsonCache.delete(oldestKey);
+      }
       parsedCardJsonCache.set(sId, parsed);
     }
   }
@@ -1067,6 +1088,7 @@ export function hydrateCardRow(row, options = {}) {
   const { legalities: _unusedLegalities, ...rest } = row;
   const hydrated = {
     ...rest,
+    game_changer: Boolean(row.game_changer),
     colors: parsed.colors,
     color_identity: parsed.color_identity,
     produced_mana: parsed.produced_mana,

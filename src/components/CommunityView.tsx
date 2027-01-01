@@ -23,7 +23,7 @@ import {
 } from '../types';
 import { ColorIdentityBadges, ManaCost } from './ManaCost';
 import { formatUsd, DualPriceBadge } from './PriceBadge';
-import { CardZoomModal, isTransformOrDoubleFacedCard, getCardFaceImageUrl } from './CardZoomModal';
+import { CardZoomModal, ZoomableCard, isTransformOrDoubleFacedCard, getCardFaceImageUrl } from './CardZoomModal';
 import { evaluateDeckBracketAndSalt } from '../deckBracketAndSalt';
 
 interface CommunityViewProps {
@@ -468,27 +468,27 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
     }));
   }, [deckDetail]);
 
-  const orderedDeckCards = useMemo(() => {
-    return deckSections.flatMap(s => s.cards);
+  const [playerInvVisibleCount, setPlayerInvVisibleCount] = useState(120);
+
+  useEffect(() => {
+    setPlayerInvVisibleCount(120);
+  }, [playerDetail?.profile.id, playerInvSearch, playerInvLocation, playerInvColor]);
+
+  const orderedDeckCards = useMemo<ZoomableCard[]>(() => {
+    return deckSections.flatMap(s => s.cards.map(c => ({ ...c, sectionTitle: s.title })));
   }, [deckSections]);
 
-  const deckZoomSections = useMemo(() => {
-    let runningIdx = 0;
-    return deckSections.map(s => {
-      const startIndex = runningIdx;
-      runningIdx += s.cards.length;
-      return {
-        label: s.title,
-        count: s.totalQty,
-        startIndex,
-        cardCount: s.cards.length
-      };
+  const orderedDeckCardIndexMap = useMemo(() => {
+    const map = new Map<number, number>();
+    orderedDeckCards.forEach((c, idx) => {
+      if (typeof c.id === 'number') map.set(c.id, idx);
     });
-  }, [deckSections]);
+    return map;
+  }, [orderedDeckCards]);
 
   const deckBracketReport = useMemo(() => {
     if (!deckDetail) return null;
-    return evaluateDeckBracketAndSalt(deckDetail.cards);
+    return evaluateDeckBracketAndSalt(deckDetail.cards, deckDetail.analysis?.stats?.avgCmc);
   }, [deckDetail]);
 
   const deferredPlayerInvSearch = useDeferredValue(playerInvSearch);
@@ -747,7 +747,7 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
 
                   <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3">
                     {sec.cards.map(card => {
-                      const flatIdx = orderedDeckCards.findIndex(c => c.id === card.id);
+                      const flatIdx = orderedDeckCardIndexMap.get(card.id) ?? 0;
                       const flipKey = `comm-deck-${card.id}`;
                       const isFlipped = Boolean(flippedCardKeys[flipKey]);
                       const canFlip = isTransformOrDoubleFacedCard(card);
@@ -1117,7 +1117,7 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
                 </div>
 
                 <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3.5 sm:gap-4">
-                  {filteredPlayerInventory.slice(0, 120).map((item, idx) => {
+                  {filteredPlayerInventory.slice(0, playerInvVisibleCount).map((item, idx) => {
                     const flipKey = `player-inv-${item.id}`;
                     const isFlipped = Boolean(flippedCardKeys[flipKey]);
                     const canFlip = isTransformOrDoubleFacedCard(item);
@@ -1208,6 +1208,30 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
                     );
                   })}
                 </div>
+                {filteredPlayerInventory.length > playerInvVisibleCount && (
+                  <div className="flex flex-col sm:flex-row items-center justify-between gap-2 pt-3 border-t border-slate-800 text-xs">
+                    <span className="text-slate-400">
+                      Showing <strong className="text-slate-200">{playerInvVisibleCount.toLocaleString()}</strong> of{' '}
+                      <strong className="text-slate-200">{filteredPlayerInventory.length.toLocaleString()}</strong> cards
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setPlayerInvVisibleCount(prev => prev + 120)}
+                        className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold cursor-pointer transition"
+                      >
+                        Load 120 More
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPlayerInvVisibleCount(filteredPlayerInventory.length)}
+                        className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold cursor-pointer transition"
+                      >
+                        Show All
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
             )}
           </>

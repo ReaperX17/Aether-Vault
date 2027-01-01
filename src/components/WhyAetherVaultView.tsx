@@ -10,8 +10,7 @@ import {
   ArrowRight,
   DollarSign,
   Smartphone,
-  Copy,
-  RefreshCw
+  Copy
 } from 'lucide-react';
 import { AetherVaultLogo } from './AetherVaultLogo';
 

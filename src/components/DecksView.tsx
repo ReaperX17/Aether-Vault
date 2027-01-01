@@ -1,4 +1,4 @@
-import React, { useDeferredValue, useEffect, useState, useMemo, useRef } from 'react';
+import React, { useCallback, useDeferredValue, useEffect, useState, useMemo, useRef } from 'react';
 import {
   Plus,
   Minus,
@@ -70,6 +70,7 @@ interface DecksViewProps {
   onSelectDeck: (id: number | null) => void;
   onOpenSearchForDeck: (deckId: number, board?: BoardType) => void;
   onRefreshGlobal: () => Promise<void>;
+  onRefreshDecks?: () => Promise<void>;
 }
 
 export const DecksView: React.FC<DecksViewProps> = ({
@@ -79,8 +80,10 @@ export const DecksView: React.FC<DecksViewProps> = ({
   liveVersion = 0,
   onSelectDeck,
   onOpenSearchForDeck,
-  onRefreshGlobal
+  onRefreshGlobal,
+  onRefreshDecks
 }) => {
+  const refreshDecksOnly = onRefreshDecks || onRefreshGlobal;
   const [deckDetail, setDeckDetail] = useState<{
     deck: any;
     cards: DeckCardItem[];
@@ -103,12 +106,23 @@ export const DecksView: React.FC<DecksViewProps> = ({
   const [exportIncludeSetInfo, setExportIncludeSetInfo] = useState<boolean>(true);
   const [exportIncludeHeaders, setExportIncludeHeaders] = useState<boolean>(true);
 
-  // Race-free mutation guards so rapid +/- clicks (e.g. basic lands) never skip backwards
+  // Race-free mutation guards so rapid +/- clicks & deletes never skip or overwrite on deck switch
+  const activeDeckIdRef = useRef<number | null>(selectedDeckId);
+  activeDeckIdRef.current = selectedDeckId;
   const deckMutationSeqRef = useRef<number>(0);
   const inFlightDeckMutationsRef = useRef<number>(0);
   const pendingDeckQtyTimersRef = useRef<
     Map<number, { timer: ReturnType<typeof setTimeout>; flush: () => void }>
   >(new Map());
+
+  useEffect(() => {
+    return () => {
+      for (const entry of pendingDeckQtyTimersRef.current.values()) {
+        clearTimeout(entry.timer);
+      }
+      pendingDeckQtyTimersRef.current.clear();
+    };
+  }, []);
 
   function toggleFlipDeckCard(id: number, e?: React.MouseEvent) {
     if (e) e.stopPropagation();
@@ -237,6 +251,34 @@ export const DecksView: React.FC<DecksViewProps> = ({
     });
   }
 
+  function captureViewportAnchor(): { sectionKey: string; top: number } | null {
+    const nodes = document.querySelectorAll<HTMLElement>('[data-deck-section]');
+    for (const el of nodes) {
+      const rect = el.getBoundingClientRect();
+      if (rect.bottom > 80) {
+        return { sectionKey: el.dataset.deckSection || '', top: rect.top };
+      }
+    }
+    return null;
+  }
+
+  function adjustScrollToAnchor(anchor: { sectionKey: string; top: number } | null) {
+    if (!anchor || !anchor.sectionKey) return;
+    requestAnimationFrame(() => {
+      const selector = `[data-deck-section="${
+        typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+          ? CSS.escape(anchor.sectionKey)
+          : anchor.sectionKey.replace(/"/g, '\\"')
+      }"]`;
+      const el = document.querySelector<HTMLElement>(selector);
+      if (!el) return;
+      const delta = el.getBoundingClientRect().top - anchor.top;
+      if (Math.abs(delta) >= 2) {
+        window.scrollBy({ top: delta, behavior: 'instant' as ScrollBehavior });
+      }
+    });
+  }
+
   async function loadDeckDetail(id: number, showSpinner = false) {
     const loadSeq = deckMutationSeqRef.current;
     if (showSpinner) setLoadingDeck(true);
@@ -244,12 +286,18 @@ export const DecksView: React.FC<DecksViewProps> = ({
       const res = await fetch(`/api/decks/${id}`);
       if (res.ok) {
         const json = await res.json();
-        // Ignore stale fetches if the user clicked +/- while this fetch was in flight
-        if (loadSeq !== deckMutationSeqRef.current || pendingDeckQtyTimersRef.current.size > 0) {
+        // Ignore stale fetches if user switched decks or clicked +/-/delete while this fetch was in flight
+        if (
+          activeDeckIdRef.current !== id ||
+          loadSeq !== deckMutationSeqRef.current ||
+          pendingDeckQtyTimersRef.current.size > 0
+        ) {
           return;
         }
+        const anchor = !showSpinner ? captureViewportAnchor() : null;
         setDeckDetail(applyForcedBuylistToDeckDetail(json));
-      } else if (res.status === 404) {
+        if (anchor) adjustScrollToAnchor(anchor);
+      } else if (res.status === 404 && activeDeckIdRef.current === id) {
         onSelectDeck(null);
       }
     } catch (e) {
@@ -716,23 +764,38 @@ export const DecksView: React.FC<DecksViewProps> = ({
 
   async function handleBulkDeleteDeckCards(mode: 'selected' | 'all') {
     if (!selectedDeckId) return;
-    const savedY = window.scrollY;
+    const deckIdForReq = selectedDeckId;
+    const reqSeq = ++deckMutationSeqRef.current;
+    const anchor = captureViewportAnchor();
     if (document.activeElement instanceof HTMLElement) {
       document.activeElement.blur();
     }
-    await fetch(`/api/decks/${selectedDeckId}/cards/bulk-delete`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(
-        mode === 'all' ? { clearAll: true } : { ids: Array.from(selectedCardRowIds) }
-      )
-    });
-    setSelectedCardRowIds(new Set());
-    setConfirmInsideAction(null);
-    await loadDeckDetail(selectedDeckId, false);
-    preserveScrollPosition(savedY);
-    await onRefreshGlobal();
-    preserveScrollPosition(savedY);
+    const idsToDelete = Array.from(selectedCardRowIds);
+    inFlightDeckMutationsRef.current++;
+    try {
+      setDeckDetail(prev => {
+        if (!prev || prev.deck?.id !== deckIdForReq) return prev;
+        const nextCards = mode === 'all' ? [] : prev.cards.filter(c => !selectedCardRowIds.has(c.id));
+        return { ...prev, cards: nextCards };
+      });
+      adjustScrollToAnchor(anchor);
+      setSelectedCardRowIds(new Set());
+      setConfirmInsideAction(null);
+
+      await fetch(`/api/decks/${deckIdForReq}/cards/bulk-delete`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(
+          mode === 'all' ? { clearAll: true } : { ids: idsToDelete }
+        )
+      });
+      if (activeDeckIdRef.current === deckIdForReq && reqSeq === deckMutationSeqRef.current) {
+        await loadDeckDetail(deckIdForReq, false);
+      }
+      void refreshDecksOnly();
+    } finally {
+      inFlightDeckMutationsRef.current = Math.max(0, inFlightDeckMutationsRef.current - 1);
+    }
   }
 
   function toggleSelectDeck(id: number, e: React.MouseEvent) {
@@ -759,7 +822,7 @@ export const DecksView: React.FC<DecksViewProps> = ({
   async function handleUpdateDeckCard(cardRowId: number, patch: Record<string, any>) {
     if (!selectedDeckId) return;
     const deckIdForReq = selectedDeckId;
-    const savedY = window.scrollY;
+    const anchor = captureViewportAnchor();
     if (patch.quantity !== undefined && patch.quantity <= 0 && document.activeElement instanceof HTMLElement) {
       document.activeElement.blur();
     }
@@ -785,11 +848,31 @@ export const DecksView: React.FC<DecksViewProps> = ({
 
     const reqSeq = ++deckMutationSeqRef.current;
 
-    // Optimistically update UI immediately so rapid +/- clicks never stutter or lag
+    // Optimistically update UI immediately so rapid +/- clicks & deletes never stutter or jump
     setDeckDetail(prev => {
-      if (!prev) return prev;
+      if (!prev || prev.deck?.id !== deckIdForReq) return prev;
       if (patch.quantity !== undefined && patch.quantity <= 0) {
-        return { ...prev, cards: prev.cards.filter(c => c.id !== cardRowId) };
+        const removed = prev.cards.find(c => c.id === cardRowId);
+        const nextCards = prev.cards.filter(c => c.id !== cardRowId);
+        if (!removed) return { ...prev, cards: nextCards };
+        const q = Number(removed.quantity || 1);
+        const nextCounts = { ...prev.analysis.counts };
+        if (removed.board === 'commander') {
+          nextCounts.commander = Math.max(0, nextCounts.commander - q);
+          nextCounts.activeTotal = Math.max(0, nextCounts.activeTotal - q);
+        } else if (removed.board === 'mainboard') {
+          nextCounts.mainboard = Math.max(0, nextCounts.mainboard - q);
+          nextCounts.activeTotal = Math.max(0, nextCounts.activeTotal - q);
+        } else if (removed.board === 'sideboard') {
+          nextCounts.sideboard = Math.max(0, nextCounts.sideboard - q);
+        } else if (removed.board === 'considering') {
+          nextCounts.considering = Math.max(0, nextCounts.considering - q);
+        }
+        return {
+          ...prev,
+          cards: nextCards,
+          analysis: { ...prev.analysis, counts: nextCounts }
+        };
       }
       const next = {
         ...prev,
@@ -808,7 +891,7 @@ export const DecksView: React.FC<DecksViewProps> = ({
       };
       return applyForcedBuylistToDeckDetail(next);
     });
-    preserveScrollPosition(savedY);
+    adjustScrollToAnchor(anchor);
 
     const commitToServer = async () => {
       inFlightDeckMutationsRef.current++;
@@ -822,17 +905,27 @@ export const DecksView: React.FC<DecksViewProps> = ({
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(patch)
         });
-        // If a newer click happened while this request was in flight, DO NOT overwrite newer state!
-        if (reqSeq !== deckMutationSeqRef.current || pendingDeckQtyTimersRef.current.size > 0) {
+        // If user switched decks or clicked again while this request was in flight, DO NOT overwrite newer state!
+        if (
+          activeDeckIdRef.current !== deckIdForReq ||
+          reqSeq !== deckMutationSeqRef.current ||
+          pendingDeckQtyTimersRef.current.size > 0
+        ) {
           return;
         }
         if (res.ok) {
           const json = await res.json().catch(() => ({}));
-          if (reqSeq !== deckMutationSeqRef.current || pendingDeckQtyTimersRef.current.size > 0) {
+          if (
+            activeDeckIdRef.current !== deckIdForReq ||
+            reqSeq !== deckMutationSeqRef.current ||
+            pendingDeckQtyTimersRef.current.size > 0
+          ) {
             return;
           }
           if (json.deckDetail) {
+            const serverAnchor = captureViewportAnchor();
             setDeckDetail(applyForcedBuylistToDeckDetail(json.deckDetail));
+            adjustScrollToAnchor(serverAnchor);
           } else {
             await loadDeckDetail(deckIdForReq, false);
           }
@@ -844,10 +937,8 @@ export const DecksView: React.FC<DecksViewProps> = ({
         } else {
           await loadDeckDetail(deckIdForReq, false);
         }
-        preserveScrollPosition(savedY);
         if (reqSeq === deckMutationSeqRef.current && pendingDeckQtyTimersRef.current.size === 0) {
-          await onRefreshGlobal();
-          preserveScrollPosition(savedY);
+          void refreshDecksOnly();
         }
       } finally {
         inFlightDeckMutationsRef.current = Math.max(0, inFlightDeckMutationsRef.current - 1);
@@ -884,26 +975,79 @@ export const DecksView: React.FC<DecksViewProps> = ({
 
   async function handleRemoveDeckCard(cardRowId: number) {
     if (!selectedDeckId) return;
+    const deckIdForReq = selectedDeckId;
     const existingPending = pendingDeckQtyTimersRef.current.get(cardRowId);
     if (existingPending) {
       clearTimeout(existingPending.timer);
       pendingDeckQtyTimersRef.current.delete(cardRowId);
     }
-    deckMutationSeqRef.current++;
-    const savedY = window.scrollY;
+    const reqSeq = ++deckMutationSeqRef.current;
+    const anchor = captureViewportAnchor();
     if (document.activeElement instanceof HTMLElement) {
       document.activeElement.blur();
     }
-    setDeckDetail(prev =>
-      prev ? { ...prev, cards: prev.cards.filter(c => c.id !== cardRowId) } : prev
-    );
-    preserveScrollPosition(savedY);
 
-    await fetch(`/api/decks/${selectedDeckId}/cards/${cardRowId}`, { method: 'DELETE' });
-    await loadDeckDetail(selectedDeckId, false);
-    preserveScrollPosition(savedY);
-    await onRefreshGlobal();
-    preserveScrollPosition(savedY);
+    setDeckDetail(prev => {
+      if (!prev || prev.deck?.id !== deckIdForReq) return prev;
+      const removed = prev.cards.find(c => c.id === cardRowId);
+      const nextCards = prev.cards.filter(c => c.id !== cardRowId);
+      if (!removed) return { ...prev, cards: nextCards };
+      const q = Number(removed.quantity || 1);
+      const nextCounts = { ...prev.analysis.counts };
+      if (removed.board === 'commander') {
+        nextCounts.commander = Math.max(0, nextCounts.commander - q);
+        nextCounts.activeTotal = Math.max(0, nextCounts.activeTotal - q);
+      } else if (removed.board === 'mainboard') {
+        nextCounts.mainboard = Math.max(0, nextCounts.mainboard - q);
+        nextCounts.activeTotal = Math.max(0, nextCounts.activeTotal - q);
+      } else if (removed.board === 'sideboard') {
+        nextCounts.sideboard = Math.max(0, nextCounts.sideboard - q);
+      } else if (removed.board === 'considering') {
+        nextCounts.considering = Math.max(0, nextCounts.considering - q);
+      }
+      return {
+        ...prev,
+        cards: nextCards,
+        analysis: { ...prev.analysis, counts: nextCounts }
+      };
+    });
+    adjustScrollToAnchor(anchor);
+
+    inFlightDeckMutationsRef.current++;
+    try {
+      const res = await fetch(`/api/decks/${deckIdForReq}/cards/${cardRowId}`, { method: 'DELETE' });
+      if (
+        activeDeckIdRef.current !== deckIdForReq ||
+        reqSeq !== deckMutationSeqRef.current ||
+        pendingDeckQtyTimersRef.current.size > 0
+      ) {
+        return;
+      }
+      if (res.ok) {
+        const json = await res.json().catch(() => ({}));
+        if (
+          activeDeckIdRef.current !== deckIdForReq ||
+          reqSeq !== deckMutationSeqRef.current ||
+          pendingDeckQtyTimersRef.current.size > 0
+        ) {
+          return;
+        }
+        if (json.deckDetail) {
+          const serverAnchor = captureViewportAnchor();
+          setDeckDetail(applyForcedBuylistToDeckDetail(json.deckDetail));
+          adjustScrollToAnchor(serverAnchor);
+        } else {
+          await loadDeckDetail(deckIdForReq, false);
+        }
+      } else {
+        await loadDeckDetail(deckIdForReq, false);
+      }
+      if (reqSeq === deckMutationSeqRef.current && pendingDeckQtyTimersRef.current.size === 0) {
+        void refreshDecksOnly();
+      }
+    } finally {
+      inFlightDeckMutationsRef.current = Math.max(0, inFlightDeckMutationsRef.current - 1);
+    }
   }
 
   function showBuylistToast(type: 'success' | 'error', message: string) {
@@ -1537,6 +1681,126 @@ export const DecksView: React.FC<DecksViewProps> = ({
     }
     return map;
   }, [deckDetail]);
+
+  // Precompute per-card bracket badges & commander role once per deck card change (avoids running on all 100 cards every render!)
+  const cardMetaById = useMemo(() => {
+    const map = new Map<
+      number,
+      {
+        bracketBadges: ReturnType<typeof getSingleCardBracketBadges>;
+        cmdRole: ReturnType<typeof getCommanderOrBackgroundRole>;
+      }
+    >();
+    if (!deckDetail?.cards) return map;
+    for (const c of deckDetail.cards) {
+      map.set(c.id, {
+        bracketBadges: getSingleCardBracketBadges(c),
+        cmdRole: getCommanderOrBackgroundRole(c)
+      });
+    }
+    return map;
+  }, [deckDetail?.cards]);
+
+  // Stable memoized Quick Add handler so React.memo on KeyboardQuickAddBar is preserved
+  const deckDetailRef = useRef(deckDetail);
+  deckDetailRef.current = deckDetail;
+  const handleQuickAddDeckCard = useCallback(
+    async ({
+      card,
+      quantity,
+      board,
+      finish,
+      forceBuy
+    }: {
+      card: MtgCard;
+      quantity: number;
+      board: BoardType;
+      finish: 'nonfoil' | 'foil' | 'etched';
+      forceBuy?: boolean;
+    }) => {
+      const currentDeckId = activeDeckIdRef.current;
+      if (!currentDeckId) return;
+      const anchor = captureViewportAnchor();
+      if (forceBuy) {
+        setCardForcedOnBuylist(currentDeckId, card.name, true);
+      }
+      const currentDetail = deckDetailRef.current;
+      const isCommander = (currentDetail?.deck?.format || 'commander').toLowerCase() === 'commander';
+      const existingMatchingRows = (currentDetail?.cards || []).filter(
+        c =>
+          c.scryfall_id === card.scryfall_id ||
+          c.name.toLowerCase() === card.name.toLowerCase()
+      );
+      const existingInDeck = isCommander
+        ? existingMatchingRows.find(c => c.board === board) ||
+          (board === 'commander'
+            ? existingMatchingRows[0]
+            : existingMatchingRows.find(c => c.board === 'commander'))
+        : undefined;
+
+      const reqSeq = ++deckMutationSeqRef.current;
+      inFlightDeckMutationsRef.current++;
+      try {
+        let res: Response;
+        if (board === 'commander' && existingMatchingRows.length > 0) {
+          const primary = existingMatchingRows.find(c => c.board === 'commander') || existingMatchingRows[0];
+          for (const extra of existingMatchingRows) {
+            if (extra.id !== primary.id) {
+              await fetch(`/api/decks/${currentDeckId}/cards/${extra.id}`, { method: 'DELETE' });
+            }
+          }
+          res = await fetch(`/api/decks/${currentDeckId}/cards/${primary.id}`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              newCard: card,
+              scryfall_id: card.scryfall_id,
+              board: 'commander',
+              quantity: 1,
+              finish,
+              force_buy: forceBuy ? 1 : primary.force_buy || 0
+            })
+          });
+        } else if (existingInDeck && forceBuy && quantity === 1) {
+          res = await fetch(`/api/decks/${currentDeckId}/cards/${existingInDeck.id}`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              newCard: card,
+              scryfall_id: card.scryfall_id,
+              finish,
+              force_buy: 1
+            })
+          });
+        } else {
+          res = await fetch(`/api/decks/${currentDeckId}/cards`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              card,
+              quantity: board === 'commander' ? 1 : quantity,
+              board,
+              finish,
+              force_buy: forceBuy
+            })
+          });
+        }
+        if (res.ok && activeDeckIdRef.current === currentDeckId && reqSeq === deckMutationSeqRef.current) {
+          const json = await res.json().catch(() => ({}));
+          if (json.deckDetail) {
+            setDeckDetail(applyForcedBuylistToDeckDetail(json.deckDetail));
+            adjustScrollToAnchor(anchor);
+          } else {
+            await loadDeckDetail(currentDeckId, false);
+          }
+          void refreshDecksOnly();
+        }
+      } finally {
+        inFlightDeckMutationsRef.current = Math.max(0, inFlightDeckMutationsRef.current - 1);
+      }
+    },
+    [refreshDecksOnly]
+  );
 
   function renderPasteDeckModal() {
     if (!showPasteModal) return null;
@@ -3145,80 +3409,7 @@ export const DecksView: React.FC<DecksViewProps> = ({
         mode="deck"
         deckName={deck.name}
         defaultToBuylist={defaultToBuylistLabel}
-        onAddDeckCard={async ({ card, quantity, board, finish, forceBuy }) => {
-          if (!selectedDeckId) return;
-          const savedY = window.scrollY;
-          if (forceBuy) {
-            setCardForcedOnBuylist(selectedDeckId, card.name, true);
-          }
-          const isCommander = (deckDetail?.deck?.format || 'commander').toLowerCase() === 'commander';
-          // Check if card already exists in any board (so moving/adding as Commander moves it from Creatures instead of duplicating)
-          const existingMatchingRows = (deckDetail?.cards || []).filter(
-            c =>
-              c.scryfall_id === card.scryfall_id ||
-              c.name.toLowerCase() === card.name.toLowerCase()
-          );
-          const existingInDeck = isCommander
-            ? existingMatchingRows.find(c => c.board === board) ||
-              (board === 'commander' ? existingMatchingRows[0] : existingMatchingRows.find(c => c.board === 'commander'))
-            : undefined;
-
-          let res: Response;
-          if (board === 'commander' && existingMatchingRows.length > 0) {
-            const primary = existingMatchingRows.find(c => c.board === 'commander') || existingMatchingRows[0];
-            for (const extra of existingMatchingRows) {
-              if (extra.id !== primary.id) {
-                await fetch(`/api/decks/${selectedDeckId}/cards/${extra.id}`, { method: 'DELETE' });
-              }
-            }
-            res = await fetch(`/api/decks/${selectedDeckId}/cards/${primary.id}`, {
-              method: 'PATCH',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                newCard: card,
-                scryfall_id: card.scryfall_id,
-                board: 'commander',
-                quantity: 1,
-                finish,
-                force_buy: forceBuy ? 1 : primary.force_buy || 0
-              })
-            });
-          } else if (existingInDeck && forceBuy && quantity === 1) {
-            res = await fetch(`/api/decks/${selectedDeckId}/cards/${existingInDeck.id}`, {
-              method: 'PATCH',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                newCard: card,
-                scryfall_id: card.scryfall_id,
-                finish,
-                force_buy: 1
-              })
-            });
-          } else {
-            res = await fetch(`/api/decks/${selectedDeckId}/cards`, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                card,
-                quantity: board === 'commander' ? 1 : quantity,
-                board,
-                finish,
-                force_buy: forceBuy
-              })
-            });
-          }
-          if (res.ok) {
-            const json = await res.json().catch(() => ({}));
-            if (json.deckDetail) {
-              setDeckDetail(applyForcedBuylistToDeckDetail(json.deckDetail));
-            } else {
-              await loadDeckDetail(selectedDeckId, false);
-            }
-            preserveScrollPosition(savedY);
-            await onRefreshGlobal();
-            preserveScrollPosition(savedY);
-          }
-        }}
+        onAddDeckCard={handleQuickAddDeckCard}
       />
     );
   }
@@ -4367,7 +4558,11 @@ export const DecksView: React.FC<DecksViewProps> = ({
                   .map(([groupTitle, groupItems]) => {
                     const groupCount = groupItems.reduce((s, i) => s + getDisplayedCardQty(i), 0);
                     return (
-                  <div key={groupTitle} className="rounded-2xl bg-slate-900/90 border border-slate-800 p-4 space-y-3">
+                  <div
+                    key={groupTitle}
+                    data-deck-section={groupTitle}
+                    className="rounded-2xl bg-slate-900/90 border border-slate-800 p-4 space-y-3"
+                  >
                     <div className="flex items-center justify-between border-b border-slate-800 pb-2.5">
                       <h3 className="font-bold text-sm text-amber-300 flex items-center gap-2">
                         <span>{groupTitle}</span>
@@ -4577,7 +4772,7 @@ export const DecksView: React.FC<DecksViewProps> = ({
                                   {/* Prominent One-Click Move to Commander / Background Badge right on the card */}
                                   {deck.format === 'commander' &&
                                     item.board !== 'commander' &&
-                                    getCommanderOrBackgroundRole(item) && (
+                                    cardMetaById.get(item.id)?.cmdRole && (
                                       <button
                                         type="button"
                                         onClick={() =>
@@ -4588,7 +4783,7 @@ export const DecksView: React.FC<DecksViewProps> = ({
                                       >
                                         <span>👑</span>
                                         <span>
-                                          {getCommanderOrBackgroundRole(item) === 'background'
+                                          {cardMetaById.get(item.id)?.cmdRole === 'background'
                                             ? 'Move to Background'
                                             : 'Move to Commander'}
                                         </span>
@@ -4619,9 +4814,9 @@ export const DecksView: React.FC<DecksViewProps> = ({
                                     </button>
                                   )}
 
-                                  {/* Official WotC Game Changer / Fast Mana / MLD / High-Salt Badges */}
+                                  {/* Official WotC Game Changer / Fast Mana / MLD / High-Salt Badges (memoized) */}
                                   {(() => {
-                                    const bInfo = getSingleCardBracketBadges(item);
+                                    const bInfo = cardMetaById.get(item.id)?.bracketBadges || getSingleCardBracketBadges(item);
                                     return (
                                       <>
                                         {bInfo.isGameChanger && (
@@ -4638,7 +4833,7 @@ export const DecksView: React.FC<DecksViewProps> = ({
                                         {bInfo.isMld && (
                                           <span
                                             className="px-1.5 py-0.5 rounded bg-rose-500/25 border border-rose-400/50 text-rose-200 text-[10px] font-extrabold"
-                                            title="Mass Land Denial (Bracket 4+)"
+                                            title="Mass Land Denial (Bracket 5: Unlimited)"
                                           >
                                             🌋 MLD
                                           </span>
@@ -4806,15 +5001,15 @@ export const DecksView: React.FC<DecksViewProps> = ({
                 </div>
               </div>
 
-              {/* Visual 1-5 Bracket Scale Bar */}
+              {/* Visual 1-5 Bracket Scale Bar (Dec 14, 2026 WotC Overhaul) */}
               <div className="grid grid-cols-1 sm:grid-cols-5 gap-1.5 text-center text-xs">
                 {(
                   [
-                    { b: 1, title: '1: Exhibition', rule: '0 GC • Casual Theme' },
-                    { b: 2, title: '2: Core', rule: '0 GC • Precon Level' },
-                    { b: 3, title: '3: Upgraded', rule: '≤ 3 GC • Late Combos' },
-                    { b: 4, title: '4: Optimized', rule: 'No GC Cap • Fast Combos' },
-                    { b: 5, title: '5: cEDH', rule: 'Tournament Metagame' }
+                    { b: 1, title: '1: Exhibition', rule: '0 GC • Theme / ~9+ T' },
+                    { b: 2, title: '2: Battlecruiser', rule: '0 GC • Casual / ~8 T' },
+                    { b: 3, title: '3: Clash', rule: '≤3 GC • 0 Fast Mana GC' },
+                    { b: 4, title: '4: High-Power', rule: '≤6 GC (≤3 Fast Mana)' },
+                    { b: 5, title: '5: Unlimited', rule: 'No Caps • cEDH / MLD' }
                   ] as const
                 ).map(tier => {
                   const isCurrent = bracketReport.bracket === tier.b;
@@ -4848,7 +5043,18 @@ export const DecksView: React.FC<DecksViewProps> = ({
                     ⚡ {bracketReport.gameChangers.length}
                     <span className="text-[10px] font-sans font-normal text-slate-400">
                       {' '}
-                      ({bracketReport.gameChangers.length === 0 ? 'B1–2 OK' : bracketReport.gameChangers.length <= 3 ? '≤3 B3 OK' : '4+ B4+'})
+                      ({bracketReport.gameChangers.length === 0 ? 'B1–2' : bracketReport.gameChangers.length <= 3 ? '≤3 B3' : bracketReport.gameChangers.length <= 6 ? '≤6 B4' : '7+ B5'})
+                    </span>
+                  </div>
+                </div>
+
+                <div className="p-2.5 rounded-xl bg-slate-950 border border-slate-800">
+                  <div className="text-[10px] text-slate-400 uppercase font-bold">Fast Mana GCs</div>
+                  <div className="text-base font-black font-mono text-emerald-300 mt-0.5">
+                    💎 {bracketReport.permanentFastManaGcs.length}
+                    <span className="text-[10px] font-sans font-normal text-slate-400">
+                      {' '}
+                      ({bracketReport.permanentFastManaGcs.length === 0 ? 'B1–3' : bracketReport.permanentFastManaGcs.length <= 3 ? '≤3 B4' : '4+ B5'})
                     </span>
                   </div>
                 </div>
@@ -4857,13 +5063,6 @@ export const DecksView: React.FC<DecksViewProps> = ({
                   <div className="text-[10px] text-slate-400 uppercase font-bold">Infinite Combos</div>
                   <div className="text-base font-black font-mono text-sky-300 mt-0.5">
                     ♾️ {bracketReport.infiniteCombos.length}
-                  </div>
-                </div>
-
-                <div className="p-2.5 rounded-xl bg-slate-950 border border-slate-800">
-                  <div className="text-[10px] text-slate-400 uppercase font-bold">Fast Mana</div>
-                  <div className="text-base font-black font-mono text-emerald-300 mt-0.5">
-                    💎 {bracketReport.fastManaCards.length}
                   </div>
                 </div>
 
@@ -5028,7 +5227,7 @@ export const DecksView: React.FC<DecksViewProps> = ({
                     </span>
                   </h3>
                   <p className="text-xs text-slate-400 mt-0.5">
-                    Official WotC rules forbid 2-card infinite combos in Brackets 1 & 2, and forbid early-game 2-card combos in Bracket 3.
+                    Updated WotC rules forbid 2-card infinite combos (loops, locks, or wins) at any stage of the game in Brackets 1–3 (allowed in Bracket 4: High-Power &amp; Bracket 5: Unlimited).
                   </p>
                 </div>
               </div>
@@ -5055,12 +5254,12 @@ export const DecksView: React.FC<DecksViewProps> = ({
                           </span>
                           <span
                             className={`px-2 py-0.5 rounded-md font-bold text-[10px] ${
-                              combo.speed === 'early_2card'
+                              combo.names.length === 2
                                 ? 'bg-rose-500/20 border border-rose-500/40 text-rose-300'
                                 : 'bg-amber-500/20 border border-amber-500/40 text-amber-300'
                             }`}
                           >
-                            {combo.speed === 'early_2card' ? 'Early 2-Card (Bracket 4+)' : 'Late / 3-Card (Bracket 3+)'}
+                            {combo.names.length === 2 ? '2-Card Combo (Bracket 4+)' : '3-Card Loop (Bracket 3+)'}
                           </span>
                         </div>
                       </div>
@@ -5099,21 +5298,21 @@ export const DecksView: React.FC<DecksViewProps> = ({
             <div className="rounded-2xl bg-slate-900 border border-slate-800 p-5 space-y-4">
               {/* Official Game Changers */}
               <div className="space-y-2.5">
-                <div className="flex items-center justify-between border-b border-slate-800 pb-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-2.5">
                   <h3 className="text-base font-bold text-slate-100 flex items-center gap-2">
                     <span>⚡ Official WotC Game Changers</span>
                     <span className="px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 font-mono text-xs">
-                      {bracketReport.gameChangers.length}
+                      {bracketReport.gameChangers.length} / 59
                     </span>
                   </h3>
                   <span className="text-[11px] text-slate-400">
-                    B1–2: 0 Allowed • B3: Up to 3 • B4–5: Unlimited
+                    B1–2: 0 • B3: ≤3 (0 Fast Mana) • B4: ≤6 (≤3 Fast Mana) • B5: Unlimited
                   </span>
                 </div>
 
                 {bracketReport.gameChangers.length === 0 ? (
                   <div className="p-3.5 rounded-xl bg-emerald-950/30 border border-emerald-500/30 text-xs text-emerald-200">
-                    ✓ 0 cards from the Official Wizards of the Coast Game Changers list (Eligible for Brackets 1 & 2!).
+                    ✓ 0 cards from the Official WotC 59-card Game Changers list (Eligible for Brackets 1 &amp; 2!).
                   </div>
                 ) : (
                   <div className="space-y-2">
@@ -5124,9 +5323,18 @@ export const DecksView: React.FC<DecksViewProps> = ({
                         className="p-3 rounded-xl bg-slate-950 hover:bg-slate-900 border border-amber-500/40 flex items-start justify-between gap-3 text-xs cursor-pointer transition"
                       >
                         <div>
-                          <div className="font-bold text-amber-300 flex items-center gap-2">
+                          <div className="font-bold text-amber-300 flex flex-wrap items-center gap-1.5">
                             <span>⚡ {gc.name}</span>
-                            <span className="px-2 py-0.2 rounded bg-slate-900 border border-slate-700 text-[10px] text-slate-300">
+                            <span
+                              className={`px-2 py-0.2 rounded border text-[10px] font-bold ${
+                                gc.isPermanentFastMana
+                                  ? 'bg-rose-500/20 border-rose-400/50 text-rose-200'
+                                  : 'bg-slate-900 border-slate-700 text-slate-300'
+                              }`}
+                            >
+                              {gc.gcGroup}
+                            </span>
+                            <span className="px-2 py-0.2 rounded bg-slate-900/70 border border-slate-800 text-[10px] text-slate-400">
                               {gc.category}
                             </span>
                           </div>
@@ -5169,7 +5377,7 @@ export const DecksView: React.FC<DecksViewProps> = ({
                     🌋 Mass Land Denial ({bracketReport.mldCards.length})
                   </div>
                   {bracketReport.mldCards.length === 0 ? (
-                    <div className="text-[11px] text-slate-500">None (Safe for B1–B3)</div>
+                    <div className="text-[11px] text-slate-500">None (Safe for B1–B4)</div>
                   ) : (
                     <div className="space-y-1">
                       {bracketReport.mldCards.map(m => (
@@ -5223,6 +5431,7 @@ export const DecksView: React.FC<DecksViewProps> = ({
       {/* TAB 3: MANA CURVE, OPTIMIZATION DIAGNOSTICS & FORMAT RULE ENGINE */}
       {activeSubTab === 'analytics' && manaReport && (
         <DeckManaOptimizerPanel
+          key={deck.id}
           deckName={deck.name}
           deckFormat={deck.format || 'commander'}
           analysis={analysis}
@@ -5249,6 +5458,42 @@ export const DecksView: React.FC<DecksViewProps> = ({
           onOpenPrintingPicker={c => {
             const found = cards.find(x => x.id === c.id);
             if (found) setPrintingPickerCard(found);
+          }}
+          onAddToDeck={async (targetDeckId, cardToAdd, board) => {
+            const res = await fetch(`/api/decks/${targetDeckId}/cards`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                card: cardToAdd,
+                quantity: 1,
+                board,
+                finish: (cardToAdd as any).finish || 'nonfoil'
+              })
+            });
+            if (res.ok && targetDeckId === deck.id) {
+              const json = await res.json().catch(() => ({}));
+              if (json.deckDetail) {
+                setDeckDetail(applyForcedBuylistToDeckDetail(json.deckDetail));
+              } else {
+                await loadDeckDetail(deck.id, false);
+              }
+            }
+            void refreshDecksOnly();
+          }}
+          onCreateNewDeckWithCommander={async (deckName, commanderCard) => {
+            const createRes = await fetch('/api/decks', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                name: deckName,
+                format: 'commander',
+                commander: commanderCard
+              })
+            });
+            const createJson = await createRes.json().catch(() => ({}));
+            const newId = createJson.deckId ?? createJson.deck?.id ?? null;
+            await refreshDecksOnly();
+            return newId;
           }}
         />
       )}

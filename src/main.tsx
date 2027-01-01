@@ -14,7 +14,9 @@ if (typeof window !== 'undefined' && !(window as any).__aethervaultFetchWrapped)
   const nativeFetch = window.fetch.bind(window);
   window.fetch = (input: RequestInfo | URL, init?: RequestInit) => {
     const urlStr = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
-    if (urlStr.startsWith('/api/') || urlStr.includes('/api/')) {
+    const isSameOriginApi =
+      urlStr.startsWith('/api/') || urlStr.startsWith(`${window.location.origin}/api/`);
+    if (isSameOriginApi) {
       const activeUserId = localStorage.getItem('aethervault_active_user_id');
       const authToken = localStorage.getItem('aethervault_auth_token') || '';
       const headers = new Headers(init?.headers || (input instanceof Request ? input.headers : undefined));

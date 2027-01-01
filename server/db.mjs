@@ -252,8 +252,19 @@ try {
   // Column already exists
 }
 try {
+  db.exec(`ALTER TABLE cards_cache ADD COLUMN game_changer INTEGER DEFAULT 0;`);
+} catch {
+  // Column already exists
+}
+try {
   db.exec(`CREATE INDEX IF NOT EXISTS idx_inventory_user ON inventory(user_id);`);
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_inventory_user_updated ON inventory(user_id, updated_at DESC, id DESC);`);
   db.exec(`CREATE INDEX IF NOT EXISTS idx_decks_user ON decks(user_id);`);
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_deck_cards_scryfall ON deck_cards(scryfall_id);`);
+  // Normalize any legacy NULL user_id rows once so queries can use idx_inventory_user / idx_decks_user directly
+  db.exec(`UPDATE inventory SET user_id = 1 WHERE user_id IS NULL;`);
+  db.exec(`UPDATE decks SET user_id = 1 WHERE user_id IS NULL;`);
+  db.exec(`UPDATE deck_folders SET user_id = 1 WHERE user_id IS NULL;`);
 } catch {
   // Indexes already exist
 }
@@ -296,14 +307,14 @@ const upsertCardCacheStmt = db.prepare(`
     rarity, image_normal, image_small, image_art_crop,
     tcg_usd, tcg_usd_foil, tcg_usd_etched, tcgplayer_id, tcgplayer_url,
     cardkingdom_url, ck_retail_nonfoil, ck_retail_foil, ck_buylist_nonfoil, ck_buylist_foil,
-    ck_qty_nonfoil, ck_qty_foil, legalities, produced_mana, power, toughness, keywords, updated_at
+    ck_qty_nonfoil, ck_qty_foil, legalities, produced_mana, power, toughness, keywords, game_changer, updated_at
   ) VALUES (
     ?, ?, ?, ?, ?, ?,
     ?, ?, ?, ?, ?, ?,
     ?, ?, ?, ?,
     ?, ?, ?, ?, ?,
     ?, ?, ?, ?, ?,
-    ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP
+    ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP
   )
   ON CONFLICT(scryfall_id) DO UPDATE SET
     oracle_id = excluded.oracle_id,
@@ -338,8 +349,15 @@ const upsertCardCacheStmt = db.prepare(`
     power = excluded.power,
     toughness = excluded.toughness,
     keywords = excluded.keywords,
+    game_changer = CASE WHEN excluded.game_changer IS NOT NULL THEN excluded.game_changer ELSE cards_cache.game_changer END,
     updated_at = CURRENT_TIMESTAMP
 `);
+
+const cardCacheUpdateListeners = new Set();
+export function onCardCacheUpsert(listener) {
+  cardCacheUpdateListeners.add(listener);
+  return () => cardCacheUpdateListeners.delete(listener);
+}
 
 export function upsertCardCache(card) {
   upsertCardCacheStmt.run(
@@ -375,15 +393,20 @@ export function upsertCardCache(card) {
     typeof card.produced_mana === 'string' ? card.produced_mana : JSON.stringify(card.produced_mana ?? []),
     card.power ?? null,
     card.toughness ?? null,
-    typeof card.keywords === 'string' ? card.keywords : JSON.stringify(card.keywords ?? [])
+    typeof card.keywords === 'string' ? card.keywords : JSON.stringify(card.keywords ?? []),
+    card.game_changer === undefined ? null : (card.game_changer ? 1 : 0)
   );
+  if (card.scryfall_id && cardCacheUpdateListeners.size > 0) {
+    for (const fn of cardCacheUpdateListeners) fn(card.scryfall_id);
+  }
 }
 
-// Seed initial data or upgrade owner snapshot if database hasn't loaded owner_snapshot_v3 yet
+// Seed initial data ONCE if database hasn't loaded owner_snapshot_v3 yet
+// (never re-import after initial sync so user account passwords/deletions are never overwritten)
 const snapshotSyncRow = db.prepare(`SELECT value FROM sync_meta WHERE key = 'owner_snapshot_v3'`).get();
-const ownerInvCount = db.prepare(`SELECT COUNT(*) as cnt FROM inventory WHERE COALESCE(user_id, 1) = 1`).get()?.cnt || 0;
+const ownerInvCount = db.prepare(`SELECT COUNT(*) as cnt FROM inventory WHERE user_id = 1`).get()?.cnt || 0;
 
-if (!snapshotSyncRow || ownerInvCount < 100) {
+if (!snapshotSyncRow) {
   for (const c of SEED_CARDS) {
     upsertCardCache(c);
   }

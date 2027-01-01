@@ -1,8 +1,17 @@
 import { DeckCardItem } from './types';
 
+export type GameChangerOfficialGroup =
+  | 'Disruption'
+  | 'Tutors'
+  | 'Resource Advantage'
+  | 'Permanent Fast Mana'
+  | 'Combo Pieces';
+
 export interface GameChangerHit {
   name: string;
   category: string;
+  gcGroup: GameChangerOfficialGroup;
+  isPermanentFastMana: boolean;
   reason: string;
   card?: DeckCardItem;
 }
@@ -41,6 +50,7 @@ export interface DeckBracketAndSaltReport {
   bracketReasons: string[];
   howToLowerBracket: string[];
   gameChangers: GameChangerHit[];
+  permanentFastManaGcs: GameChangerHit[];
   infiniteCombos: InfiniteComboHit[];
   nearCombos: NearComboHit[];
   fastManaCards: Array<{ name: string; note: string; card?: DeckCardItem }>;
@@ -60,291 +70,348 @@ export interface DeckBracketAndSaltReport {
   };
 }
 
+// Cards explicitly removed from the Official WotC Game Changers list (Oct 2025 & Dec 2026 updates).
+// Prevents stale Scryfall `game_changer: true` flags in local SQLite cache from causing false positives.
+export const REMOVED_WOTC_GAME_CHANGERS = new Set<string>([
+  // Removed Oct 21, 2025
+  'deflecting swat',
+  'expropriate',
+  'food chain',
+  'jin-gitaxias, core augur',
+  'kinnan, bonder prodigy',
+  'sway of the stars',
+  'trinisphere',
+  'trouble in pairs',
+  'urza, lord high artificer',
+  'vorinclex, voice of hunger',
+  'winota, joiner of forces',
+  'yuriko, the tiger\'s shadow',
+  // Removed Dec 14, 2026
+  'biorhythm',
+  'coalition victory',
+  'consecrated sphinx',
+  'panoptic mirror'
+]);
+
 // Official Wizards of the Coast Commander Format Panel "Game Changers" Catalog
+// Updated for the December 14, 2026 Commander Brackets Overhaul (59 Cards across 5 Official Categories):
+//   - Disruption (17)
+//   - Tutors (15)
+//   - Resource Advantage (11)
+//   - Permanent Fast Mana (12) — 0 allowed in Bracket 3 (Clash), max 3 in Bracket 4 (High-Power)
+//   - Combo Pieces (4)
 export const OFFICIAL_WOTC_GAME_CHANGERS: Record<
   string,
-  { category: string; reason: string }
+  { category: string; gcGroup: GameChangerOfficialGroup; reason: string }
 > = {
-  // White
-  'drannith magistrate': {
-    category: 'Stax / Commander Lock',
-    reason: 'Locks opponents out of casting their Commanders and any spells from outside their hand.'
+  // === 1. DISRUPTION (17 cards) ===
+  'aura shards': {
+    category: 'Repeatable Artifact/Enchantment Lock',
+    gcGroup: 'Disruption',
+    reason: 'Turns every creature ETB into free artifact or enchantment destruction, locking out mana rocks and engines.'
   },
-  'enlightened tutor': {
-    category: '1-Mana Instant Tutor',
-    reason: 'Finds any artifact or enchantment combo piece or lock piece for 1 mana at instant speed.'
-  },
-  farewell: {
-    category: 'Total Exile Sweeper',
-    reason: 'Modal mass exile of artifacts, creatures, enchantments, and graveyards that resets entire tables.'
-  },
-  humility: {
-    category: 'Board Lock',
-    reason: 'Blanks all creature text boxes and sets all creatures to 1/1, neutralizing creature decks.'
-  },
-  "serra's sanctum": {
-    category: 'Explosive Fast Mana Land',
-    reason: 'Produces massive bursts of white mana in enchantment-heavy shells.'
-  },
-  'smothering tithe': {
-    category: 'Resource Engine',
-    reason: 'Generates overwhelming Treasure mana advantage off every opponent draw.'
-  },
-  "teferi's protection": {
-    category: 'Ultimate Protection',
-    reason: 'Phases out your entire board and locks your life total until your next turn.'
-  },
-  'trouble in pairs': {
-    category: 'Draw Engine',
-    reason: 'Punishes opponents for double-spelling, drawing extra cards, or attacking with multiple creatures.'
-  },
-
-  // Blue
-  'consecrated sphinx': {
-    category: 'Draw Engine',
-    reason: 'Draws 6+ extra cards per turn cycle if not answered immediately.'
+  'braids, cabal minion': {
+    category: 'Resource Denial / Stax',
+    gcGroup: 'Disruption',
+    reason: 'Forces players to sacrifice lands, creatures, or artifacts every upkeep.'
   },
   'cyclonic rift': {
     category: 'One-Sided Board Wipe',
+    gcGroup: 'Disruption',
     reason: 'Instant-speed asymmetrical bounce of every nonland permanent opponents control.'
   },
-  expropriate: {
-    category: 'Extra Turns & Theft',
-    reason: 'Usually grants an extra turn plus steals the best permanent from each opponent.'
+  'drannith magistrate': {
+    category: 'Stax / Commander Lock',
+    gcGroup: 'Disruption',
+    reason: 'Locks opponents out of casting their Commanders and any spells from outside their hand.'
+  },
+  farewell: {
+    category: 'Total Exile Sweeper',
+    gcGroup: 'Disruption',
+    reason: 'Modal mass exile of artifacts, creatures, enchantments, and graveyards that resets entire tables.'
   },
   'fierce guardianship': {
     category: 'Free Counterspell',
+    gcGroup: 'Disruption',
     reason: '0-mana protection/interaction whenever you control your Commander.'
   },
   'force of will': {
     category: 'Free Counterspell',
+    gcGroup: 'Disruption',
     reason: '0-mana unconditional hard counter that stops early wins or protects combos.'
   },
-  'gifts ungiven': {
-    category: '4-Card Instant Tutor',
-    reason: 'Assembles deterministic graveyard/reanimation or combo piles at instant speed.'
+  'glacial chasm': {
+    category: 'Damage Immunity Land',
+    gcGroup: 'Disruption',
+    reason: 'Prevents all damage dealt to you, often looped indefinitely from the graveyard.'
   },
-  intuition: {
-    category: '3-Card Instant Tutor',
-    reason: 'One-card win-condition assembler with Underworld Breach or recursion piles.'
+  'grand arbiter augustin iv': {
+    category: 'Stax & Cost Tax',
+    gcGroup: 'Disruption',
+    reason: 'Taxes every single spell your opponents cast by {1} while discounting your own spells.'
   },
-  'jin-gitaxias, core augur': {
-    category: 'Hand Lock & Draw 7',
-    reason: 'Draws you 7 cards while reducing every opponent’s maximum hand size to zero.'
-  },
-  'mystical tutor': {
-    category: '1-Mana Instant Tutor',
-    reason: 'Finds any instant or sorcery win condition, board wipe, or counterspell for 1 mana.'
+  humility: {
+    category: 'Board Lock',
+    gcGroup: 'Disruption',
+    reason: 'Blanks all creature text boxes and sets all creatures to 1/1, neutralizing creature decks.'
   },
   'narset, parter of veils': {
     category: 'Draw Lock',
+    gcGroup: 'Disruption',
     reason: 'Shuts off all extra card draw for opponents and strips hands when paired with wheels.'
   },
-  'rhystic study': {
-    category: 'Premier Draw / Tax Engine',
-    reason: 'Taxes every spell cast at the table or draws an avalanche of cards.'
-  },
-  'sway of the stars': {
-    category: 'Total Game Reset',
-    reason: 'Resets boards, graveyards, hands, and life totals to 7.'
-  },
-  "thassa's oracle": {
-    category: 'Compact Win Condition',
-    reason: '2-mana ETB win condition that ends the game immediately with Tainted Pact or Consultation.'
-  },
-  'urza, lord high artificer': {
-    category: 'Mana Engine & Outlet',
-    reason: 'Turns every artifact into a Mox Sapphire and provides an infinite mana outlet in the command zone.'
-  },
-
-  // Black
-  'ad nauseam': {
-    category: 'cEDH Draw Engine',
-    reason: 'Draws 20–35 cards at instant speed in low-curve decks to win on the spot.'
-  },
-  "bolas's citadel": {
-    category: 'Top-of-Library Engine',
-    reason: 'Casts spells off the top of your library using life instead of mana.'
-  },
-  'braids, cabal minion': {
-    category: 'Resource Denial / Stax',
-    reason: 'Forces players to sacrifice lands, creatures, or artifacts every upkeep.'
-  },
-  'demonic tutor': {
-    category: 'Unconditional Tutor',
-    reason: 'Finds any card in your library straight to hand for 2 mana with no restrictions.'
-  },
-  'imperial seal': {
-    category: '1-Mana Unconditional Tutor',
-    reason: 'Finds any card in your library for 1 black mana.'
-  },
-  necropotence: {
-    category: 'Explosive Draw Engine',
-    reason: 'Refills your hand to 7+ cards every turn at the cost of 1 life per card.'
+  'notion thief': {
+    category: 'Flash Draw Theft',
+    gcGroup: 'Disruption',
+    reason: 'Steals every extra card opponents would draw and strips hands completely with wheels.'
   },
   'opposition agent': {
     category: 'Tutor Theft & Lock',
+    gcGroup: 'Disruption',
     reason: 'Flash creature that hijacks opponents’ library searches and steals their tutored cards.'
   },
   'orcish bowmasters': {
     category: 'Draw Punisher & Flash Engine',
+    gcGroup: 'Disruption',
     reason: '2-mana Flash punisher that pings creatures/players and builds an Army off every extra card opponents draw.'
+  },
+  "teferi's protection": {
+    category: 'Ultimate Protection',
+    gcGroup: 'Disruption',
+    reason: 'Phases out your entire board and locks your life total until your next turn.'
   },
   'tergrid, god of fright': {
     category: 'Sacrifice & Discard Theft',
+    gcGroup: 'Disruption',
     reason: 'Puts every permanent opponents sacrifice or discard directly onto your battlefield.'
   },
-  'tergrid, god of fright // tergrid\'s lantern': {
+  "tergrid, god of fright // tergrid's lantern": {
     category: 'Sacrifice & Discard Theft',
+    gcGroup: 'Disruption',
     reason: 'Puts every permanent opponents sacrifice or discard directly onto your battlefield.'
   },
-  'vampiric tutor': {
-    category: '1-Mana Instant Tutor',
-    reason: 'Instant-speed unconditional tutor for any card in your deck for 1 black mana.'
+  'the tabernacle at pendrell vale': {
+    category: 'Creature Tax Land',
+    gcGroup: 'Disruption',
+    reason: '0-mana land that forces every creature on the board to pay {1} every upkeep or be destroyed.'
   },
 
-  // Red
-  'deflecting swat': {
-    category: 'Free Interaction',
-    reason: '0-mana spell redirection whenever you control your Commander.'
+  // === 2. TUTORS (15 cards) ===
+  'crop rotation': {
+    category: 'Instant Utility Land Tutor',
+    gcGroup: 'Tutors',
+    reason: 'Finds Gaea’s Cradle, Ancient Tomb, Glacial Chasm, or Field of the Dead at instant speed for 1 mana.'
+  },
+  'demonic consultation': {
+    category: '1-Mana Combo Tutor',
+    gcGroup: 'Tutors',
+    reason: '1-mana instant-speed tutor that also exiles your library to win immediately with Thassa’s Oracle.'
+  },
+  'demonic tutor': {
+    category: 'Unconditional Tutor',
+    gcGroup: 'Tutors',
+    reason: 'Finds any card in your library straight to hand for 2 mana with no restrictions.'
+  },
+  'enlightened tutor': {
+    category: '1-Mana Instant Tutor',
+    gcGroup: 'Tutors',
+    reason: 'Finds any artifact or enchantment combo piece or lock piece for 1 mana at instant speed.'
+  },
+  entomb: {
+    category: '1-Mana Graveyard Tutor',
+    gcGroup: 'Tutors',
+    reason: '1-mana instant tutor directly to the graveyard, enabling Turn 1–2 reanimation of bombs like Griselbrand.'
   },
   gamble: {
     category: '1-Mana Red Tutor',
+    gcGroup: 'Tutors',
     reason: 'Searches for any card in your deck for 1 red mana, fueling graveyard & Breach lines.'
   },
-  "jeska's will": {
-    category: 'Ritual & Impulse Draw',
-    reason: 'Generates 5–7+ red mana AND exiles the top 3 cards of your library to play.'
+  'gifts ungiven': {
+    category: '4-Card Instant Tutor',
+    gcGroup: 'Tutors',
+    reason: 'Assembles deterministic graveyard/reanimation or combo piles at instant speed.'
   },
-  'underworld breach': {
-    category: 'Graveyard Escape Engine',
-    reason: 'Turns your graveyard into Yawgmoth’s Will and forms easy infinite loops with LED/Lotus Petal.'
+  'imperial seal': {
+    category: '1-Mana Unconditional Tutor',
+    gcGroup: 'Tutors',
+    reason: 'Finds any card in your library for 1 black mana.'
   },
-
-  // Green
-  biorhythm: {
-    category: 'Instant Life-Total Reset',
-    reason: 'Sets every player’s life total to the number of creatures they control, eliminating creatureless opponents on the spot.'
+  intuition: {
+    category: '3-Card Instant Tutor',
+    gcGroup: 'Tutors',
+    reason: 'One-card win-condition assembler with Underworld Breach or recursion piles.'
   },
-  'crop rotation': {
-    category: 'Instant Utility Land Tutor',
-    reason: 'Finds Gaea’s Cradle, Ancient Tomb, Glacial Chasm, or Field of the Dead at instant speed for 1 mana.'
-  },
-  'food chain': {
-    category: 'Infinite Creature Mana Engine',
-    reason: 'Generates infinite creature mana with Squee, the Immortal, Misthollow Griffin, or Eternal Scourge.'
-  },
-  "gaea's cradle": {
-    category: 'Explosive Fast Mana Land',
-    reason: 'Taps for massive green mana equal to the number of creatures you control.'
+  'mystical tutor': {
+    category: '1-Mana Instant Tutor',
+    gcGroup: 'Tutors',
+    reason: 'Finds any instant or sorcery win condition, board wipe, or counterspell for 1 mana.'
   },
   'natural order': {
     category: 'Battlefield Creature Tutor',
-    reason: 'Cheats Craterhoof Behemoth, Vorinclex, or Atraxa directly onto the battlefield on turn 3–4.'
-  },
-  'seedborn muse': {
-    category: 'Untap Multiplier',
-    reason: 'Untaps all your permanents on every single opponent’s untap step, multiplying your mana 4x.'
+    gcGroup: 'Tutors',
+    reason: 'Cheats Craterhoof Behemoth, Sylvan Primordial, or Atraxa directly onto the battlefield on turn 3–4.'
   },
   'survival of the fittest': {
     category: 'Repeatable Creature Tutor',
+    gcGroup: 'Tutors',
     reason: 'Repeatedly chains any creature in hand into any creature in library while filling the graveyard.'
   },
-  'vorinclex, voice of Hunger': {
-    category: 'Mana Doubler & Land Freeze',
-    reason: 'Doubles your mana while preventing opponents’ lands from untapping for a full turn.'
+  'tainted pact': {
+    category: 'Instant Library-Exile Tutor',
+    gcGroup: 'Tutors',
+    reason: '2-mana instant-speed tutor that pairs with Thassa’s Oracle for a deterministic 2-card win.'
   },
-  'vorinclex, voice of hunger': {
-    category: 'Mana Doubler & Land Freeze',
-    reason: 'Doubles your mana while preventing opponents’ lands from untapping for a full turn.'
+  'vampiric tutor': {
+    category: '1-Mana Instant Tutor',
+    gcGroup: 'Tutors',
+    reason: 'Instant-speed unconditional tutor for any card in your deck for 1 black mana.'
   },
   'worldly tutor': {
     category: '1-Mana Instant Creature Tutor',
+    gcGroup: 'Tutors',
     reason: 'Finds any combo or silver-bullet creature at instant speed for 1 green mana.'
   },
 
-  // Multicolor
-  'aura shards': {
-    category: 'Repeatable Artifact/Enchantment Lock',
-    reason: 'Turns every creature ETB into free artifact or enchantment destruction, locking out mana rocks and engines.'
+  // === 3. RESOURCE ADVANTAGE (11 cards) ===
+  "bolas's citadel": {
+    category: 'Top-of-Library Engine',
+    gcGroup: 'Resource Advantage',
+    reason: 'Casts spells off the top of your library using life instead of mana.'
   },
-  'coalition victory': {
-    category: 'Alternate Win Condition',
-    reason: 'Wins the game on resolution if you control all basic land types and a 5-color Commander.'
+  'field of the dead': {
+    category: 'Inevitable Token Land',
+    gcGroup: 'Resource Advantage',
+    reason: 'Produces an endless stream of 2/2 Zombies purely from normal land drops.'
   },
-  'grand arbiter augustin iv': {
-    category: 'Stax & Cost Tax',
-    reason: 'Taxes every single spell your opponents cast by {1} while discounting your own spells.'
+  griselbrand: {
+    category: 'Explosive Draw 7 Engine',
+    gcGroup: 'Resource Advantage',
+    reason: 'Unbanned Dec 2026 & added to Game Changers — pays 7 life to draw 7 cards repeatedly at instant speed.'
   },
-  'kinnan, bonder prodigy': {
-    category: 'Mana Multiplier & Infinite Outlet',
-    reason: 'Doubles nonland mana production and goes infinite with Basalt Monolith.'
+  "jeska's will": {
+    category: 'Ritual & Impulse Draw',
+    gcGroup: 'Resource Advantage',
+    reason: 'Generates 5–7+ red mana AND exiles the top 3 cards of your library to play.'
   },
-  'notion thief': {
-    category: 'Flash Draw Theft',
-    reason: 'Steals every extra card opponents would draw and strips hands completely with wheels.'
+  'mana drain': {
+    category: 'Hard Counter + Mana Ritual',
+    gcGroup: 'Resource Advantage',
+    reason: '2-mana unconditional counterspell that converts the countered spell’s mana value into massive colorless mana.'
   },
-  'winota, joiner of forces': {
-    category: 'Explosive Combat Cheat Engine',
-    reason: 'Cheats multiple high-impact Human stax/hatebears onto the battlefield indestructible on attack.'
+  necropotence: {
+    category: 'Explosive Draw Engine',
+    gcGroup: 'Resource Advantage',
+    reason: 'Refills your hand to 7+ cards every turn at the cost of 1 life per card.'
   },
-  'yuriko, the tiger\'s shadow': {
-    category: 'Command Tax Bypass & Table Drain',
-    reason: 'Evades Commander tax indefinitely via Commander Ninjutsu while draining the entire table.'
+  'rhystic study': {
+    category: 'Premier Draw / Tax Engine',
+    gcGroup: 'Resource Advantage',
+    reason: 'Taxes every spell cast at the table or draws an avalanche of cards.'
+  },
+  'seedborn muse': {
+    category: 'Untap Multiplier',
+    gcGroup: 'Resource Advantage',
+    reason: 'Untaps all your permanents on every single opponent’s untap step, multiplying your mana 4x.'
+  },
+  'smothering tithe': {
+    category: 'Resource Engine',
+    gcGroup: 'Resource Advantage',
+    reason: 'Generates overwhelming Treasure mana advantage off every opponent draw.'
+  },
+  'sylvan primordial': {
+    category: 'Asymmetric Ramp & Removal',
+    gcGroup: 'Resource Advantage',
+    reason: 'Unbanned Dec 2026 & added to Game Changers — destroys an opponent’s noncreature permanent each and ramps 3 Forests.'
+  },
+  'the one ring': {
+    category: 'Indestructible Protection & Draw Engine',
+    gcGroup: 'Resource Advantage',
+    reason: 'Grants protection from everything for a full turn cycle while drawing 3–6+ cards.'
   },
 
-  // Colorless / Artifacts / Lands
+  // === 4. PERMANENT FAST MANA (12 cards — 0 in Bracket 3 Clash, max 3 in Bracket 4 High-Power) ===
   'ancient tomb': {
     category: 'Fast Mana Land',
+    gcGroup: 'Permanent Fast Mana',
     reason: 'Produces 2 colorless mana immediately on turn 1 with no tempo loss.'
   },
   'chrome mox': {
     category: '0-Mana Fast Mana Rock',
+    gcGroup: 'Permanent Fast Mana',
     reason: '0-mana colored mana acceleration on turn 1.'
   },
-  'field of the dead': {
-    category: ' Inevitable Token Land',
-    reason: 'Produces an endless stream of 2/2 Zombies purely from normal land drops.'
+  "gaea's cradle": {
+    category: 'Explosive Fast Mana Land',
+    gcGroup: 'Permanent Fast Mana',
+    reason: 'Taps for massive green mana equal to the number of creatures you control.'
   },
-  'glacial chasm': {
-    category: 'Damage Immunity Land',
-    reason: 'Prevents all damage dealt to you, often looped indefinitely from the graveyard.'
+  'gemstone caverns': {
+    category: 'Turn-0 Fast Mana Land',
+    gcGroup: 'Permanent Fast Mana',
+    reason: 'Starts the game directly on the battlefield ahead of turn 1 with any-color mana.'
   },
   'grim monolith': {
     category: 'Mana-Positive Fast Mana Rock',
+    gcGroup: 'Permanent Fast Mana',
     reason: '2-mana artifact that taps for {C}{C}{C} and goes infinite with Power Artifact / Rings.'
   },
   "lion's eye diamond": {
     category: '0-Mana Black Lotus Variant',
+    gcGroup: 'Permanent Fast Mana',
     reason: 'Sacrifices for 3 mana of any color, enabling deterministic Underworld Breach wins.'
   },
   'mana vault': {
     category: '1-Mana Fast Mana Ritual Rock',
+    gcGroup: 'Permanent Fast Mana',
     reason: '1-mana artifact that taps for {C}{C}{C}, jumping from turn 1 to 4–5 mana on turn 2.'
   },
   "mishra's workshop": {
-    category: '3-Mana Land',
+    category: '3-Mana Artifact Land',
+    gcGroup: 'Permanent Fast Mana',
     reason: 'Taps for {C}{C}{C} on turn 1 for artifact spells.'
+  },
+  'mox amber': {
+    category: '0-Mana Legendary Mox',
+    gcGroup: 'Permanent Fast Mana',
+    reason: '0-mana colored fast mana rock online immediately with low-cost Commanders.'
   },
   'mox diamond': {
     category: '0-Mana Fast Mana Rock',
+    gcGroup: 'Permanent Fast Mana',
     reason: '0-mana permanent 5-color mana rock.'
   },
-  'panoptic mirror': {
-    category: 'Infinite Turn Engine',
-    reason: 'Imprints any extra turn spell to take infinite turns every upkeep.'
+  'mox opal': {
+    category: '0-Mana Metalcraft Mox',
+    gcGroup: 'Permanent Fast Mana',
+    reason: '0-mana any-color fast mana rock in artifact-dense shells.'
   },
-  'the one ring': {
-    category: 'Indestructible Protection & Draw Engine',
-    reason: 'Grants protection from everything for a full turn cycle while drawing 3–6+ cards.'
+  "serra's sanctum": {
+    category: 'Explosive Fast Mana Land',
+    gcGroup: 'Permanent Fast Mana',
+    reason: 'Produces massive bursts of white mana in enchantment-heavy shells.'
   },
-  'the tabernacle at pendrell vale': {
-    category: 'Creature Tax Land',
-    reason: '0-mana land that forces every creature on the board to pay {1} every upkeep or be destroyed.'
+
+  // === 5. COMBO PIECES (4 cards) ===
+  'ad nauseam': {
+    category: 'cEDH Draw / Combo Engine',
+    gcGroup: 'Combo Pieces',
+    reason: 'Draws 20–35 cards at instant speed in low-curve decks to win on the spot.'
   },
-  trinisphere: {
-    category: 'Cost Lock Stax Piece',
-    reason: 'Forces every spell cast at the table to cost at least 3 mana, shutting down cheap interaction.'
+  'displacer kitten': {
+    category: 'Infinite Blink Combo Engine',
+    gcGroup: 'Combo Pieces',
+    reason: 'Blinks mana rocks, planeswalkers, and ETB value pieces on every noncreature spell to chain infinite combos.'
+  },
+  "thassa's oracle": {
+    category: 'Compact Win Condition',
+    gcGroup: 'Combo Pieces',
+    reason: '2-mana ETB win condition that ends the game immediately with Tainted Pact or Consultation.'
+  },
+  'underworld breach': {
+    category: 'Graveyard Escape Engine',
+    gcGroup: 'Combo Pieces',
+    reason: 'Turns your graveyard into Yawgmoth’s Will and forms easy infinite loops with LED/Lotus Petal.'
   }
 };
 
@@ -1155,19 +1222,32 @@ const CARD_SALT_SCORES: Record<string, { score: number; reason: string }> = {
 export function getGameChangerInfo(card: {
   name?: string;
   game_changer?: boolean;
-}): { category: string; reason: string } | null {
+}): {
+  category: string;
+  gcGroup: GameChangerOfficialGroup;
+  isPermanentFastMana: boolean;
+  reason: string;
+} | null {
   const rawName = (card?.name || '').trim();
   if (!rawName) return null;
   const lower = rawName.toLowerCase();
-  const direct = OFFICIAL_WOTC_GAME_CHANGERS[lower];
-  if (direct) return direct;
-  if (lower.includes('//')) {
-    const front = OFFICIAL_WOTC_GAME_CHANGERS[lower.split('//')[0].trim()];
-    if (front) return front;
+  const front = lower.includes('//') ? lower.split('//')[0].trim() : lower;
+
+  const entry = OFFICIAL_WOTC_GAME_CHANGERS[lower] || OFFICIAL_WOTC_GAME_CHANGERS[front];
+  if (entry) {
+    return {
+      ...entry,
+      isPermanentFastMana: entry.gcGroup === 'Permanent Fast Mana'
+    };
+  }
+  if (REMOVED_WOTC_GAME_CHANGERS.has(lower) || REMOVED_WOTC_GAME_CHANGERS.has(front)) {
+    return null;
   }
   if (card.game_changer) {
     return {
       category: 'Official Game Changer',
+      gcGroup: 'Resource Advantage',
+      isPermanentFastMana: false,
       reason: 'Flagged on the official Wizards of the Coast Commander Game Changers list.'
     };
   }
@@ -1182,6 +1262,8 @@ export function getSingleCardBracketBadges(card: {
 }): {
   isGameChanger: boolean;
   gameChangerCategory?: string;
+  gameChangerGroup?: GameChangerOfficialGroup;
+  isPermanentFastManaGc: boolean;
   gameChangerReason?: string;
   isFastMana: boolean;
   isMld: boolean;
@@ -1195,15 +1277,7 @@ export function getSingleCardBracketBadges(card: {
   const front = lower.includes('//') ? lower.split('//')[0].trim() : lower;
   const ot = (card.oracle_text || '').toLowerCase();
 
-  const gcEntry = OFFICIAL_WOTC_GAME_CHANGERS[lower] || OFFICIAL_WOTC_GAME_CHANGERS[front];
-  const gc =
-    gcEntry ||
-    (card.game_changer
-      ? {
-          category: 'Official Game Changer',
-          reason: 'Flagged on the official Wizards of the Coast Commander Game Changers list.'
-        }
-      : undefined);
+  const gc = getGameChangerInfo(card);
   const isFastMana = Boolean(FAST_MANA_CATALOG[lower] || FAST_MANA_CATALOG[front]);
   const isMld = Boolean(MLD_CATALOG[lower] || MLD_CATALOG[front]);
   const isExtraTurn =
@@ -1221,7 +1295,7 @@ export function getSingleCardBracketBadges(card: {
   }
   if (gc) {
     saltScore = Math.max(saltScore, 2.35);
-    if (!knownSalt) saltReasons.push(`Official WotC Game Changer (${gc.category})`);
+    if (!knownSalt) saltReasons.push(`Official WotC Game Changer (${gc.gcGroup})`);
   }
   if (isMld) {
     saltScore = Math.max(saltScore, 2.85);
@@ -1254,7 +1328,7 @@ export function getSingleCardBracketBadges(card: {
       saltScore = Math.max(saltScore, 2.0);
       saltReasons.push('Taxes opponents’ spells');
     }
-    if (ot.includes('gain control of target') || ot.includes('you may play') && ot.includes('opponent')) {
+    if (ot.includes('gain control of target') || (ot.includes('you may play') && ot.includes('opponent'))) {
       saltScore = Math.max(saltScore, 1.80);
       saltReasons.push('Steals opponents’ permanents or spells');
     }
@@ -1271,6 +1345,8 @@ export function getSingleCardBracketBadges(card: {
   return {
     isGameChanger: Boolean(gc),
     gameChangerCategory: gc?.category,
+    gameChangerGroup: gc?.gcGroup,
+    isPermanentFastManaGc: Boolean(gc?.isPermanentFastMana),
     gameChangerReason: gc?.reason,
     isFastMana,
     isMld,
@@ -1317,19 +1393,13 @@ export function evaluateDeckBracketAndSalt(
     const ot = (card.oracle_text || '').toLowerCase();
     const qty = Math.max(1, Number(card.quantity || 1));
 
-    const gc =
-      OFFICIAL_WOTC_GAME_CHANGERS[lower] ||
-      OFFICIAL_WOTC_GAME_CHANGERS[front] ||
-      (card.game_changer
-        ? {
-            category: 'Official Game Changer',
-            reason: 'Flagged on the official Wizards of the Coast Commander Game Changers list.'
-          }
-        : undefined);
+    const gc = getGameChangerInfo(card);
     if (gc) {
       gameChangers.push({
         name: card.name,
         category: gc.category,
+        gcGroup: gc.gcGroup,
+        isPermanentFastMana: gc.isPermanentFastMana,
         reason: gc.reason,
         card
       });
@@ -1422,127 +1492,152 @@ export function evaluateDeckBracketAndSalt(
     }
   }
 
+  const permanentFastManaGcs = gameChangers.filter(g => g.isPermanentFastMana);
+  const twoCardCombos = infiniteCombos.filter(c => c.names.length === 2);
   const earlyTwoCardCombos = infiniteCombos.filter(c => c.speed === 'early_2card');
-  const nonSolRingFastMana = fastManaCards.filter(
-    f => f.name.toLowerCase() !== 'sol ring'
-  );
 
-  // Determine Official Wizards of the Coast Commander Bracket (1 to 5)
+  // Determine Official Wizards of the Coast Commander Bracket (Dec 14, 2026 Overhaul — Brackets 1 to 5):
+  //   - Bracket 1: Exhibition   (0 GC, 0 Permanent Fast Mana GC, no 2-card combos, no MLD, ~9+ turns)
+  //   - Bracket 2: Battlecruiser (0 GC, 0 Permanent Fast Mana GC, no 2-card combos, no MLD, ~8 turns)
+  //   - Bracket 3: Clash        (<=3 GC, 0 Permanent Fast Mana GC, no 2-card combos, no MLD, ~7 turns)
+  //   - Bracket 4: High-Power   (<=6 GC, <=3 Permanent Fast Mana GC, 2-card combos & extra turns OK, no MLD, ~5 turns)
+  //   - Bracket 5: Unlimited    (Merged Optimized + cEDH — unrestricted GC, Fast Mana, combos & MLD)
   let bracket: 1 | 2 | 3 | 4 | 5 = 1;
   const bracketReasons: string[] = [];
   const howToLowerBracket: string[] = [];
 
-  // Check cEDH (Bracket 5) vs Optimized (Bracket 4) vs Upgraded (Bracket 3) vs Core (Bracket 2) vs Exhibition (Bracket 1)
-  const isCedhProfile =
-    (gameChangers.length >= 5 &&
-      nonSolRingFastMana.length >= 4 &&
-      tutorCards.length >= 4 &&
-      earlyTwoCardCombos.length >= 1 &&
-      (avgCmc > 0 ? avgCmc <= 2.45 : true)) ||
-    (gameChangers.length >= 7 &&
-      nonSolRingFastMana.length >= 5 &&
-      freeInteractionCards.length >= 3);
+  const exceedsBracket4GcCap = gameChangers.length > 6;
+  const exceedsBracket4FastManaCap = permanentFastManaGcs.length > 3;
+  const isUnlimitedCedhProfile =
+    gameChangers.length >= 5 &&
+    permanentFastManaGcs.length >= 3 &&
+    tutorCards.length >= 4 &&
+    twoCardCombos.length >= 1 &&
+    (avgCmc > 0 ? avgCmc <= 2.45 : true);
 
-  if (isCedhProfile) {
-    bracket = 5;
-    bracketReasons.push(
-      `Tournament cEDH Profile: ${gameChangers.length} Official Game Changers, ${nonSolRingFastMana.length} fast-mana accelerators (beyond Sol Ring), ${tutorCards.length} non-land tutors, and ${earlyTwoCardCombos.length} compact 2-card infinite win condition(s).`
-    );
-    howToLowerBracket.push(
-      'To drop from Bracket 5 (cEDH) to Bracket 3 (Upgraded): Cut down to at most 3 Game Changers, remove early 2-card infinite combos, and trim 0-mana fast mana rocks.'
-    );
-  } else if (
-    gameChangers.length > 3 ||
+  if (
+    exceedsBracket4GcCap ||
+    exceedsBracket4FastManaCap ||
     mldCards.length > 0 ||
-    earlyTwoCardCombos.length > 0 ||
-    extraTurnCards.length >= 3 ||
-    nonSolRingFastMana.length >= 4
+    isUnlimitedCedhProfile
   ) {
-    bracket = 4;
-    if (gameChangers.length > 3) {
+    bracket = 5;
+    if (exceedsBracket4GcCap) {
       bracketReasons.push(
-        `Contains ${gameChangers.length} Official WotC Game Changers (${gameChangers.map(g => g.name).join(', ')}) — Bracket 3 allows a maximum of 3 Game Changers.`
+        `Contains ${gameChangers.length} Official WotC Game Changers — Bracket 4 (High-Power) allows at most 6 Game Changers (7+ requires Bracket 5: Unlimited).`
       );
       howToLowerBracket.push(
-        `Cut ${gameChangers.length - 3} Game Changer card(s) (down to 3 or fewer) to qualify for Bracket 3.`
+        `Cut ${gameChangers.length - 6} Game Changer(s) (down to 6 or fewer) to fit within Bracket 4 (High-Power).`
       );
     }
-    if (earlyTwoCardCombos.length > 0) {
+    if (exceedsBracket4FastManaCap) {
       bracketReasons.push(
-        `Contains ${earlyTwoCardCombos.length} early-game 2-card infinite combo(s): ${earlyTwoCardCombos.map(c => c.names.join(' + ')).join('; ')}. (Official WotC rules restrict early 2-card infinite combos to Bracket 4+).`
+        `Contains ${permanentFastManaGcs.length} Permanent Fast Mana Game Changers (${permanentFastManaGcs.map(g => g.name).join(', ')}) — Bracket 4 allows a maximum of 3 Permanent Fast Mana Game Changers.`
       );
       howToLowerBracket.push(
-        `Remove 1 piece from ${earlyTwoCardCombos.map(c => c.names.join(' + ')).join(' / ')} to drop down to Bracket 3.`
+        `Trim ${permanentFastManaGcs.length - 3} Permanent Fast Mana Game Changer(s) to qualify for Bracket 4 (High-Power), or remove all of them for Bracket 3 (Clash).`
       );
     }
     if (mldCards.length > 0) {
       bracketReasons.push(
-        `Contains Mass Land Denial (${mldCards.map(m => m.name).join(', ')}) — Official WotC rules disallow Mass Land Denial in Brackets 1, 2, and 3.`
+        `Contains Mass Land Denial (${mldCards.map(m => m.name).join(', ')}) — Official WotC rules restrict Mass Land Denial out of Brackets 1–4 (permitted only in Bracket 5: Unlimited).`
       );
       howToLowerBracket.push(
-        `Remove Mass Land Denial (${mldCards.map(m => m.name).join(', ')}) to play in Bracket 2 or 3.`
+        `Remove Mass Land Denial (${mldCards.map(m => m.name).join(', ')}) to drop into Bracket 4 or lower.`
+      );
+    }
+    if (isUnlimitedCedhProfile && bracketReasons.length === 0) {
+      bracketReasons.push(
+        `Unrestricted cEDH Profile: ${gameChangers.length} Game Changers (${permanentFastManaGcs.length} Permanent Fast Mana), ${tutorCards.length} tutors, low average mana value (${avgCmc}), and ${twoCardCombos.length} 2-card infinite combo(s).`
+      );
+      howToLowerBracket.push(
+        'Cut Permanent Fast Mana Game Changers and 2-card infinite combos to play in Bracket 3 (Clash) or Bracket 4 (High-Power).'
+      );
+    }
+  } else if (
+    gameChangers.length > 3 ||
+    permanentFastManaGcs.length > 0 ||
+    twoCardCombos.length > 0 ||
+    extraTurnCards.length >= 3
+  ) {
+    bracket = 4;
+    if (gameChangers.length > 3) {
+      bracketReasons.push(
+        `Contains ${gameChangers.length} Official WotC Game Changers (${gameChangers.map(g => g.name).join(', ')}) — Bracket 3 (Clash) allows at most 3 Game Changers, while Bracket 4 (High-Power) allows up to 6.`
+      );
+      howToLowerBracket.push(
+        `Cut ${gameChangers.length - 3} Game Changer card(s) (down to 3 or fewer) to qualify for Bracket 3 (Clash).`
+      );
+    }
+    if (permanentFastManaGcs.length > 0) {
+      bracketReasons.push(
+        `Contains ${permanentFastManaGcs.length} Permanent Fast Mana Game Changer(s) (${permanentFastManaGcs.map(g => g.name).join(', ')}) — Official WotC rules forbid Permanent Fast Mana Game Changers in Bracket 3 (Clash) and cap them at 3 in Bracket 4 (High-Power).`
+      );
+      howToLowerBracket.push(
+        `Remove Permanent Fast Mana Game Changers (${permanentFastManaGcs.map(g => g.name).join(', ')}) to drop to Bracket 3 (Clash).`
+      );
+    }
+    if (twoCardCombos.length > 0) {
+      bracketReasons.push(
+        `Contains ${twoCardCombos.length} two-card infinite combo(s): ${twoCardCombos.map(c => c.names.join(' + ')).join('; ')}. (Updated WotC rules forbid 2-card infinite combos at any stage of the game in Brackets 1–3.)`
+      );
+      howToLowerBracket.push(
+        `Remove 1 piece from ${twoCardCombos.map(c => c.names.join(' + ')).join(' / ')} to qualify for Bracket 3 (Clash).`
       );
     }
     if (extraTurnCards.length >= 3) {
       bracketReasons.push(
-        `Contains ${extraTurnCards.length} Extra Turn cards (${extraTurnCards.map(e => e.name).join(', ')}), enabling chaining extra turns (Bracket 4+).`
+        `Contains ${extraTurnCards.length} Extra Turn spells (${extraTurnCards.map(e => e.name).join(', ')}), enabling chaining consecutive extra turns (Bracket 4+).`
       );
       howToLowerBracket.push('Trim Extra Turn spells down to 0–1 to avoid chaining extra turns.');
-    }
-    if (nonSolRingFastMana.length >= 4 && bracketReasons.length === 0) {
-      bracketReasons.push(
-        `High density of Fast Mana (${fastManaCards.map(f => f.name).join(', ')}) pushes explosive early turns into Bracket 4.`
-      );
     }
   } else if (
     gameChangers.length >= 1 ||
     infiniteCombos.length >= 1 ||
-    nonSolRingFastMana.length >= 2 ||
-    tutorCards.length >= 3 ||
     extraTurnCards.length === 2
   ) {
     bracket = 3;
     if (gameChangers.length >= 1) {
       bracketReasons.push(
-        `Contains ${gameChangers.length} Official WotC Game Changer(s) (${gameChangers.map(g => g.name).join(', ')}) — Bracket 3 allows up to 3 Game Changers (0 allowed in Brackets 1 & 2).`
+        `Contains ${gameChangers.length} Official WotC Game Changer(s) (${gameChangers.map(g => g.name).join(', ')}) with 0 Permanent Fast Mana Game Changers — fits Bracket 3 (Clash: up to 3 non-fast-mana GCs; 0 allowed in Brackets 1–2).`
       );
       howToLowerBracket.push(
-        `Remove ${gameChangers.map(g => g.name).join(', ')} if you want this deck to qualify for Bracket 2 (Core / Precon Level).`
+        `Remove ${gameChangers.map(g => g.name).join(', ')} to qualify for Bracket 2 (Battlecruiser).`
       );
     }
     if (infiniteCombos.length >= 1) {
       bracketReasons.push(
-        `Contains ${infiniteCombos.length} late-game / 3-card infinite combo(s) (${infiniteCombos.map(c => c.names.join(' + ')).join('; ')}).`
+        `Contains ${infiniteCombos.length} multi-card (3+) combo loop(s) (${infiniteCombos.map(c => c.names.join(' + ')).join('; ')}).`
       );
-      howToLowerBracket.push('Remove infinite combo loops to qualify for Bracket 2.');
+      howToLowerBracket.push('Remove combo loops to qualify for Bracket 2 (Battlecruiser).');
     }
-    if (nonSolRingFastMana.length >= 2) {
+    if (extraTurnCards.length === 2) {
       bracketReasons.push(
-        `Includes multiple Fast Mana accelerators (${fastManaCards.map(f => f.name).join(', ')}).`
-      );
-    }
-    if (tutorCards.length >= 3) {
-      bracketReasons.push(
-        `Includes ${tutorCards.length} non-land Tutors (${tutorCards.map(t => t.name).join(', ')}) for upgraded consistency.`
+        `Includes 2 Extra Turn spells (${extraTurnCards.map(e => e.name).join(', ')}), pushing above casual Battlecruiser pacing.`
       );
     }
   } else if (
     fastManaCards.length >= 1 ||
     tutorCards.length >= 1 ||
     extraTurnCards.length === 1 ||
-    totalSaltSum >= 32
+    totalSaltSum >= 30
   ) {
     bracket = 2;
     bracketReasons.push(
-      '0 Game Changers, 0 Mass Land Denial, and 0 2-Card Infinite Combos — matches Official WotC Bracket 2 (Core / Modern Precon Level).'
+      '0 Game Changers, 0 Permanent Fast Mana GCs, 0 Two-Card Combos, and 0 Mass Land Denial — matches Official WotC Bracket 2 (Battlecruiser / Casual Precon-to-Upgraded Pacing, ~8 turns).'
     );
     if (fastManaCards.length > 0) {
-      bracketReasons.push(`Includes standard precon-level acceleration (${fastManaCards.map(f => f.name).join(', ')}).`);
+      bracketReasons.push(`Includes casual/precon-level acceleration (${fastManaCards.map(f => f.name).join(', ')}).`);
+    }
+    if (tutorCards.length > 0) {
+      bracketReasons.push(
+        `Note: WotC removed blanket non-Game-Changer tutor restrictions — your ${tutorCards.length} non-GC tutor(s) remain Bracket 2 legal.`
+      );
     }
   } else {
     bracket = 1;
     bracketReasons.push(
-      '0 Game Changers, 0 Infinite Combos, 0 Mass Land Denial, 0 Extra Turns, and 0 Fast Mana / Tutors — matches Official WotC Bracket 1 (Exhibition / Ultra-Casual Theme).'
+      '0 Game Changers, 0 Infinite Combos, 0 Mass Land Denial, 0 Extra Turns, and low salt — matches Official WotC Bracket 1 (Exhibition / Theme-First Casual, ~9+ turns).'
     );
   }
 
@@ -1552,27 +1647,27 @@ export function evaluateDeckBracketAndSalt(
   > = {
     1: {
       name: 'Bracket 1 — Exhibition',
-      subtitle: 'Ultra-Casual / Theme First • 0 Game Changers, No Infinite Combos, No MLD, No Extra Turns',
+      subtitle: 'Theme & Flavor First (~9+ Turns) • 0 Game Changers, No 2-Card Combos, No MLD',
       color: 'emerald'
     },
     2: {
-      name: 'Bracket 2 — Core',
-      subtitle: 'Average Modern Precon Level • 0 Game Changers, No 2-Card Combos, No MLD, No Chaining Turns',
+      name: 'Bracket 2 — Battlecruiser',
+      subtitle: 'Casual & Precon Pacing (~8 Turns) • 0 Game Changers, No 2-Card Combos, No MLD',
       color: 'sky'
     },
     3: {
-      name: 'Bracket 3 — Upgraded',
-      subtitle: 'Beyond Precon • Up to 3 Game Changers, No Early 2-Card Infinite Combos, No MLD',
+      name: 'Bracket 3 — Clash',
+      subtitle: 'Focused Synergy (~7 Turns) • ≤3 Game Changers, 0 Permanent Fast Mana GCs, No 2-Card Combos, No MLD',
       color: 'amber'
     },
     4: {
-      name: 'Bracket 4 — Optimized',
-      subtitle: 'High-Power Commander • No Restrictions on Game Changers, Fast Mana, Combos, or MLD',
+      name: 'Bracket 4 — High-Power',
+      subtitle: 'Explosive High-Power (~5 Turns) • ≤6 Game Changers (Max 3 Permanent Fast Mana), 2-Card Combos OK, No MLD',
       color: 'orange'
     },
     5: {
-      name: 'Bracket 5 — cEDH',
-      subtitle: 'Competitive Tournament Metagame • Maximum Fast Mana, Free Interaction & Turn 1–3 Combos',
+      name: 'Bracket 5 — Unlimited',
+      subtitle: 'Unrestricted High-Power & cEDH (Any Turn) • Unlimited Game Changers, Fast Mana, Combos & MLD',
       color: 'rose'
     }
   };
@@ -1628,6 +1723,7 @@ export function evaluateDeckBracketAndSalt(
     bracketReasons,
     howToLowerBracket,
     gameChangers,
+    permanentFastManaGcs,
     infiniteCombos,
     nearCombos: nearCombos.slice(0, 8),
     fastManaCards,

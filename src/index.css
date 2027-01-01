@@ -3,7 +3,7 @@
 @layer base {
   html, body {
     font-family: 'Inter', system-ui, -apple-system, sans-serif;
-    overflow-x: hidden;
+    overflow-x: clip;
     -webkit-tap-highlight-color: transparent;
   }
   code, pre, .font-mono {

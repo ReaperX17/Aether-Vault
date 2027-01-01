@@ -198,6 +198,15 @@ function classifyLandTempo(card: DeckCardItem): 'untapped' | 'conditional' | 'ta
   return hasUntapClause ? 'conditional' : 'tapped';
 }
 
+const PIP_REGEX_ENTRIES: ReadonlyArray<readonly ['W' | 'U' | 'B' | 'R' | 'G' | 'C', RegExp]> = [
+  ['W', /\{[^}]*W[^}]*\}/g],
+  ['U', /\{[^}]*U[^}]*\}/g],
+  ['B', /\{[^}]*B[^}]*\}/g],
+  ['R', /\{[^}]*R[^}]*\}/g],
+  ['G', /\{[^}]*G[^}]*\}/g],
+  ['C', /\{[^}]*C[^}]*\}/g]
+];
+
 function isRampCard(card: DeckCardItem): boolean {
   if (isPrimaryLand(card)) return false;
   const ot = (card.oracle_text || '').toLowerCase();
@@ -634,21 +643,24 @@ export function analyzeDeckManaAndOptimization(
         earlyActionCardsInLibrary += qty;
       }
 
-      // Count colored & colorless pips
+      // Count colored & colorless pips (precompiled regexes)
       const manaCost = card.mana_cost || '';
-      for (const sym of ['W', 'U', 'B', 'R', 'G', 'C'] as const) {
-        const matches = manaCost.match(new RegExp(`\\{[^}]*${sym}[^}]*\\}`, 'g'));
-        const count = matches ? matches.length : 0;
-        if (count > 0) {
-          colorPips[sym] += count * qty;
-          if (count >= 2 && mv <= 3) {
-            doublePipEarly[sym] += qty;
+      if (manaCost) {
+        for (const [sym, regex] of PIP_REGEX_ENTRIES) {
+          const matches = manaCost.match(regex);
+          const count = matches ? matches.length : 0;
+          if (count > 0) {
+            colorPips[sym] += count * qty;
+            if (count >= 2 && mv <= 3) {
+              doublePipEarly[sym] += qty;
+            }
           }
         }
       }
 
       // Role classification
-      if (isRampCard(card)) {
+      const cardIsRamp = isRampCard(card);
+      if (cardIsRamp) {
         rampCards.push(card);
         if (mv <= 2) cheapRampCount += qty;
       }
@@ -660,16 +672,25 @@ export function analyzeDeckManaAndOptimization(
       if (isBoardWipeCard(card)) wipeCards.push(card);
       else if (isRemovalCard(card)) removalCards.push(card);
       if (isProtectionOrRecursionCard(card)) protectionCards.push(card);
+
+      // Count mana sources for MDFCs and cheap ramp rocks/dorks
+      if (isMdfc || (mv <= 3 && cardIsRamp)) {
+        const produced = getCardProducedColors(card, deckColors);
+        const weight = isMdfc ? 0.75 : 0.65;
+        for (const p of produced) {
+          if (p === 'W' || p === 'U' || p === 'B' || p === 'R' || p === 'G' || p === 'C') {
+            colorSources[p] += weight * qty;
+          }
+        }
+      }
     }
 
-    // Count mana sources (lands + 0–3 MV mana rocks/dorks)
-    if (isLand || isMdfc || (mv <= 3 && isRampCard(card))) {
+    // Count mana sources for primary lands
+    if (isLand) {
       const produced = getCardProducedColors(card, deckColors);
       for (const p of produced) {
         if (p === 'W' || p === 'U' || p === 'B' || p === 'R' || p === 'G' || p === 'C') {
-          // Lands count full (1.0), cheap ramp rocks/dorks count as 0.65 source
-          const weight = isLand ? 1 : isMdfc ? 0.75 : 0.65;
-          colorSources[p] += weight * qty;
+          colorSources[p] += qty;
         }
       }
     }

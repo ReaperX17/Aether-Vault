@@ -116,6 +116,8 @@ export const CardSearchModal: React.FC<CardSearchModalProps> = ({
     return () => {
       if (localTimer) clearTimeout(localTimer);
       clearTimeout(liveTimer);
+      localAbortRef.current?.abort();
+      searchAbortRef.current?.abort();
     };
   }, [query, isOpen]);
 
@@ -124,7 +126,7 @@ export const CardSearchModal: React.FC<CardSearchModalProps> = ({
     searchAbortRef.current?.abort();
     const controller = new AbortController();
     searchAbortRef.current = controller;
-    setLoading(prev => prev || results.length === 0);
+    setLoading(true);
     try {
       const res = await fetch(`/api/scryfall/search?q=${encodeURIComponent(q)}&limit=40`, {
         signal: controller.signal
@@ -154,9 +156,10 @@ export const CardSearchModal: React.FC<CardSearchModalProps> = ({
     try {
       const boardToUse = overrideBoard || board;
       const qtyToUse = boardToUse === 'commander' ? 1 : quantity;
+      let res: Response;
       if (target === 'inventory' && !forceBuy && !overrideBoard) {
         const finalLocation = location === '__custom__' ? (customLocation.trim() || 'Main Binder') : location;
-        await fetch('/api/inventory', {
+        res = await fetch('/api/inventory', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -173,7 +176,7 @@ export const CardSearchModal: React.FC<CardSearchModalProps> = ({
         if (forceBuy) {
           setCardForcedOnBuylist(selectedDeckId, card.name, true);
         }
-        await fetch(`/api/decks/${selectedDeckId}/cards`, {
+        res = await fetch(`/api/decks/${selectedDeckId}/cards`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -185,16 +188,20 @@ export const CardSearchModal: React.FC<CardSearchModalProps> = ({
           })
         });
       }
+      if (!res.ok) {
+        throw new Error(`Failed to add card (HTTP ${res.status})`);
+      }
 
+      modalSearchCache.clear();
       if (forceBuy) {
         setAddedBuylistMap(prev => ({
           ...prev,
-          [card.scryfall_id]: (prev[card.scryfall_id] || 0) + quantity
+          [card.scryfall_id]: (prev[card.scryfall_id] || 0) + qtyToUse
         }));
       } else {
         setAddedMap(prev => ({
           ...prev,
-          [card.scryfall_id]: (prev[card.scryfall_id] || 0) + quantity
+          [card.scryfall_id]: (prev[card.scryfall_id] || 0) + qtyToUse
         }));
       }
       onCardAdded();

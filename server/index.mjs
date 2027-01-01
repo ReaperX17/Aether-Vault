@@ -2933,6 +2933,301 @@ async function handleApi(req, res, url) {
       return sendJson(res, 200, { ok: true, deckDetail });
     }
 
+    // 11b. POST /api/decks/:id/cards/:cardRowId/switch
+    // Switch or transfer a card (and its owned Vault copy reservation) between decks without deleting extras or marking bought
+    const deckCardSwitchMatch = pathname.match(/^\/api\/decks\/(\d+)\/cards\/(\d+)\/switch$/);
+    if (deckCardSwitchMatch && method === 'POST') {
+      const currentDeckId = Number(deckCardSwitchMatch[1]);
+      const cardRowId = Number(deckCardSwitchMatch[2]);
+      const currentDeckRow = getOwnedDeck(currentDeckId, userId);
+      if (!currentDeckRow) {
+        return sendJson(res, 404, { error: 'Deck not found in your vault.' });
+      }
+
+      const body = await readJsonBody(req);
+      const targetDeckId = Number(body.targetDeckId);
+      const mode = String(body.mode || 'move'); // 'move' | 'swap_to_target' | 'pull_move' | 'pull_swap'
+      if (!targetDeckId || targetDeckId === currentDeckId) {
+        return sendJson(res, 400, { error: 'Please choose a different target deck.' });
+      }
+      const targetDeckRow = getOwnedDeck(targetDeckId, userId);
+      if (!targetDeckRow) {
+        return sendJson(res, 404, { error: 'Target deck not found in your vault.' });
+      }
+
+      const currentRow = db
+        .prepare(`SELECT * FROM deck_cards WHERE id = ? AND deck_id = ?`)
+        .get(cardRowId, currentDeckId);
+      if (!currentRow) {
+        return sendJson(res, 404, { error: 'Card not found in this deck.' });
+      }
+
+      const cachedMeta = db
+        .prepare(`SELECT oracle_text FROM cards_cache WHERE scryfall_id = ?`)
+        .get(currentRow.scryfall_id);
+      const cardOracleText = cachedMeta?.oracle_text || '';
+      const isPullMode = mode === 'pull_move' || mode === 'pull_swap';
+      const maxQty = Math.max(1, Number(currentRow.quantity || 1));
+      const moveQty = Math.max(1, Math.min(maxQty, Number(body.quantity || 1)));
+
+      const transferOwnedVaultCopies = (fromDeck, toDeck, qtyToTransfer) => {
+        const lowerName = String(currentRow.name || '').toLowerCase();
+        const frontName = lowerName.includes('//') ? lowerName.split('//')[0].trim() : lowerName;
+        const allUserInv = db
+          .prepare(`SELECT * FROM inventory WHERE user_id = ? AND quantity > 0`)
+          .all(userId)
+          .filter(inv => {
+            const invLower = String(inv.name || '').toLowerCase();
+            const invFront = invLower.includes('//') ? invLower.split('//')[0].trim() : invLower;
+            return (
+              inv.scryfall_id === currentRow.scryfall_id ||
+              invLower === lowerName ||
+              invFront === frontName
+            );
+          });
+
+        const getPriority = inv => {
+          const notesStr = String(inv.notes || '');
+          const m = notesStr.match(/Deck #(\d+)\b/);
+          const tagId = m ? Number(m[1]) : null;
+          if (tagId === toDeck.id) return 99; // Already reserved for destination deck
+          if (tagId === fromDeck.id) return 0; // Explicitly reserved for source deck
+          if (tagId === null && inv.location === fromDeck.name) return 1; // Stored in source deck's box
+          if (tagId === null) return 2; // Unreserved general Vault pool
+          return 3; // Reserved for some other deck
+        };
+
+        const candidates = allUserInv
+          .filter(inv => getPriority(inv) < 99)
+          .sort((a, b) => getPriority(a) - getPriority(b));
+
+        const destNotes = `Deck #${toDeck.id}`;
+        const findIdenticalDest = db.prepare(`
+          SELECT id, quantity FROM inventory
+          WHERE user_id = ? AND scryfall_id = ? AND finish = ? AND condition = ? AND language = ? AND location = ? AND COALESCE(notes, '') = ? AND id != ?
+          LIMIT 1
+        `);
+        const updateInvNoteLoc = db.prepare(`
+          UPDATE inventory SET notes = ?, location = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?
+        `);
+        const updateInvQty = db.prepare(`
+          UPDATE inventory SET quantity = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?
+        `);
+        const deleteInv = db.prepare(`DELETE FROM inventory WHERE id = ?`);
+        const insertInvSplit = db.prepare(`
+          INSERT INTO inventory (user_id, scryfall_id, name, set_code, collector_number, quantity, finish, condition, language, location, purchase_price, notes)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `);
+
+        let remaining = qtyToTransfer;
+        let transferred = 0;
+
+        for (const inv of candidates) {
+          if (remaining <= 0) break;
+          const avail = Math.max(0, Number(inv.quantity || 0));
+          if (avail <= 0) continue;
+          const take = Math.min(remaining, avail);
+          const nextLocation = inv.location === fromDeck.name ? toDeck.name : inv.location;
+          const existingDest = findIdenticalDest.get(
+            userId,
+            inv.scryfall_id,
+            inv.finish || 'nonfoil',
+            inv.condition || 'NM',
+            inv.language || 'EN',
+            nextLocation,
+            destNotes,
+            inv.id
+          );
+
+          if (take >= avail) {
+            if (existingDest) {
+              updateInvQty.run(Number(existingDest.quantity || 0) + take, existingDest.id);
+              deleteInv.run(inv.id);
+            } else {
+              updateInvNoteLoc.run(destNotes, nextLocation, inv.id);
+            }
+          } else {
+            updateInvQty.run(avail - take, inv.id);
+            if (existingDest) {
+              updateInvQty.run(Number(existingDest.quantity || 0) + take, existingDest.id);
+            } else {
+              insertInvSplit.run(
+                userId,
+                inv.scryfall_id,
+                inv.name,
+                inv.set_code || '',
+                inv.collector_number || '',
+                take,
+                inv.finish || 'nonfoil',
+                inv.condition || 'NM',
+                inv.language || 'EN',
+                nextLocation,
+                inv.purchase_price ?? null,
+                destNotes
+              );
+            }
+          }
+
+          remaining -= take;
+          transferred += take;
+        }
+        return transferred;
+      };
+
+      let transferredCopies = 0;
+      let actionSummary = '';
+
+      db.exec('BEGIN TRANSACTION');
+      try {
+        if (isPullMode) {
+          // Pull owned copy from targetDeckRow -> currentDeckRow
+          if (mode === 'pull_move') {
+            // Remove/decrement matching card row(s) in targetDeckRow
+            const otherRows = db
+              .prepare(`
+                SELECT * FROM deck_cards
+                WHERE deck_id = ? AND (scryfall_id = ? OR LOWER(name) = LOWER(?))
+                ORDER BY CASE board WHEN 'mainboard' THEN 1 WHEN 'sideboard' THEN 2 WHEN 'commander' THEN 3 ELSE 4 END
+              `)
+              .all(targetDeckId, currentRow.scryfall_id, currentRow.name);
+
+            let toRemove = moveQty;
+            for (const oRow of otherRows) {
+              if (toRemove <= 0) break;
+              const oQty = Number(oRow.quantity || 1);
+              if (oQty <= toRemove) {
+                db.prepare(`DELETE FROM deck_cards WHERE id = ?`).run(oRow.id);
+                toRemove -= oQty;
+              } else {
+                db.prepare(`UPDATE deck_cards SET quantity = ? WHERE id = ?`).run(oQty - toRemove, oRow.id);
+                toRemove = 0;
+              }
+            }
+          }
+
+          // Clear force_buy on current deck row so it claims the transferred Vault copy
+          db.prepare(`UPDATE deck_cards SET force_buy = 0 WHERE id = ?`).run(cardRowId);
+          transferredCopies = transferOwnedVaultCopies(targetDeckRow, currentDeckRow, moveQty);
+          actionSummary =
+            mode === 'pull_move'
+              ? `Moved ${moveQty}x ${currentRow.name} from "${targetDeckRow.name}" into "${currentDeckRow.name}"!`
+              : `Switched your owned copy of ${currentRow.name} from "${targetDeckRow.name}" to "${currentDeckRow.name}"!`;
+        } else {
+          // Move or transfer ownership from currentDeckRow -> targetDeckRow
+          const destBoard =
+            currentRow.board === 'sideboard' || currentRow.board === 'considering'
+              ? currentRow.board
+              : 'mainboard';
+
+          const isTargetSingleton =
+            String(targetDeckRow.format || 'commander').toLowerCase() === 'commander' &&
+            !isRelentlessCard(currentRow.name, cardOracleText);
+
+          const existingInTarget = db
+            .prepare(`
+              SELECT * FROM deck_cards
+              WHERE deck_id = ? AND (scryfall_id = ? OR LOWER(name) = LOWER(?))
+              ORDER BY CASE WHEN board = ? THEN 0 ELSE 1 END
+              LIMIT 1
+            `)
+            .get(targetDeckId, currentRow.scryfall_id, currentRow.name, destBoard);
+
+          if (existingInTarget) {
+            if (isTargetSingleton) {
+              db.prepare(`UPDATE deck_cards SET force_buy = 0 WHERE id = ?`).run(existingInTarget.id);
+            } else if (Number(existingInTarget.force_buy || 0) > 0) {
+              db.prepare(`UPDATE deck_cards SET force_buy = 0, quantity = ? WHERE id = ?`).run(
+                Math.max(Number(existingInTarget.quantity || 1), moveQty),
+                existingInTarget.id
+              );
+            } else if (mode === 'move') {
+              db.prepare(`UPDATE deck_cards SET quantity = ?, force_buy = 0 WHERE id = ?`).run(
+                Number(existingInTarget.quantity || 1) + moveQty,
+                existingInTarget.id
+              );
+            } else {
+              db.prepare(`UPDATE deck_cards SET force_buy = 0 WHERE id = ?`).run(existingInTarget.id);
+            }
+          } else {
+            db.prepare(`
+              INSERT INTO deck_cards (deck_id, scryfall_id, name, quantity, board, finish, force_buy)
+              VALUES (?, ?, ?, ?, ?, ?, 0)
+            `).run(
+              targetDeckId,
+              currentRow.scryfall_id,
+              currentRow.name,
+              isTargetSingleton ? 1 : moveQty,
+              destBoard,
+              currentRow.finish || 'nonfoil'
+            );
+          }
+
+          if (mode === 'move') {
+            if (maxQty <= moveQty) {
+              db.prepare(`DELETE FROM deck_cards WHERE id = ?`).run(cardRowId);
+            } else {
+              db.prepare(`UPDATE deck_cards SET quantity = ? WHERE id = ?`).run(maxQty - moveQty, cardRowId);
+            }
+          }
+
+          transferredCopies = transferOwnedVaultCopies(currentDeckRow, targetDeckRow, moveQty);
+          actionSummary =
+            mode === 'move'
+              ? `Moved ${moveQty}x ${currentRow.name} to "${targetDeckRow.name}"${transferredCopies > 0 ? ' (transferred Vault copy)' : ''}!`
+              : `Switched your owned copy of ${currentRow.name} to "${targetDeckRow.name}" (kept in "${currentDeckRow.name}" list)!`;
+        }
+
+        db.prepare(`UPDATE decks SET updated_at = CURRENT_TIMESTAMP WHERE id IN (?, ?)`).run(
+          currentDeckId,
+          targetDeckId
+        );
+        db.exec('COMMIT');
+      } catch (err) {
+        db.exec('ROLLBACK');
+        throw err;
+      }
+
+      cachedDeckCardsById.delete(currentDeckId);
+      cachedDeckCardsById.delete(targetDeckId);
+      cachedInventoryByUser.delete(userId);
+      cachedDecksByUser.delete(userId);
+      cachedOwnedMapByUser.delete(userId);
+
+      const updatedDeckRow = db.prepare(`SELECT * FROM decks WHERE id = ?`).get(currentDeckId);
+      let deckDetail = null;
+      if (updatedDeckRow) {
+        const cards = getDeckCardsEnriched(currentDeckId);
+        const invRows = db
+          .prepare(`SELECT scryfall_id, name, quantity, finish, location, notes FROM inventory WHERE user_id = ?`)
+          .all(userId);
+        const allUsages = getAllActiveDeckUsages(userId);
+        const deckObj = {
+          ...updatedDeckRow,
+          color_identity: safeParse(updatedDeckRow.color_identity, []),
+          tags: safeParse(updatedDeckRow.tags, [])
+        };
+        const analysis = analyzeAndValidateDeck(deckObj, cards, invRows, allUsages);
+        deckDetail = {
+          deck: {
+            ...deckObj,
+            color_identity:
+              analysis.stats.commanderColorIdentity.length > 0
+                ? analysis.stats.commanderColorIdentity
+                : deckObj.color_identity
+          },
+          cards,
+          analysis
+        };
+      }
+
+      return sendJson(res, 200, {
+        ok: true,
+        transferredCopies,
+        message: actionSummary,
+        deckDetail
+      });
+    }
+
     // 12. PATCH & DELETE /api/decks/:id/cards/:cardRowId
     const deckCardItemMatch = pathname.match(/^\/api\/decks\/(\d+)\/cards\/(\d+)$/);
     if (deckCardItemMatch) {

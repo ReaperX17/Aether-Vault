@@ -29,7 +29,8 @@ import {
   ShieldCheck,
   AlertOctagon,
   Filter,
-  X
+  X,
+  ArrowLeftRight
 } from 'lucide-react';
 import {
   BoardType,
@@ -105,6 +106,10 @@ export const DecksView: React.FC<DecksViewProps> = ({
   const [exportFilter, setExportFilter] = useState<'all' | 'owned' | 'missing'>('all');
   const [exportIncludeSetInfo, setExportIncludeSetInfo] = useState<boolean>(true);
   const [exportIncludeHeaders, setExportIncludeHeaders] = useState<boolean>(true);
+  const [switchModalCard, setSwitchModalCard] = useState<DeckCardItem | null>(null);
+  const [switchTargetDeckId, setSwitchTargetDeckId] = useState<number | null>(null);
+  const [switchQty, setSwitchQty] = useState<number>(1);
+  const [switchingDeckCard, setSwitchingDeckCard] = useState<boolean>(false);
 
   // Race-free mutation guards so rapid +/- clicks & deletes never skip or overwrite on deck switch
   const activeDeckIdRef = useRef<number | null>(selectedDeckId);
@@ -214,6 +219,7 @@ export const DecksView: React.FC<DecksViewProps> = ({
     setConfirmInsideAction(null);
     setShowAlarmDialog(false);
     setShowExportModal(false);
+    setSwitchModalCard(null);
     setOwnershipFilter('all');
     if (selectedDeckId) {
       loadDeckDetail(selectedDeckId, !deckDetail || deckDetail.deck?.id !== selectedDeckId);
@@ -1046,6 +1052,64 @@ export const DecksView: React.FC<DecksViewProps> = ({
         void refreshDecksOnly();
       }
     } finally {
+      inFlightDeckMutationsRef.current = Math.max(0, inFlightDeckMutationsRef.current - 1);
+    }
+  }
+
+  function openSwitchDeckModal(card: DeckCardItem) {
+    const otherDecksList = decks.filter(d => d.id !== selectedDeckId);
+    const preferredTarget =
+      card.other_decks && card.other_decks.length > 0
+        ? card.other_decks[0].deck_id
+        : otherDecksList[0]?.id ?? null;
+    setSwitchModalCard(card);
+    setSwitchTargetDeckId(preferredTarget);
+    setSwitchQty(1);
+  }
+
+  async function handleSwitchDeckCard(
+    card: DeckCardItem,
+    targetDeckId: number,
+    mode: 'move' | 'swap_to_target' | 'pull_move' | 'pull_swap',
+    quantity = 1
+  ) {
+    if (!selectedDeckId || !targetDeckId || targetDeckId === selectedDeckId) return;
+    const deckIdForReq = selectedDeckId;
+    const reqSeq = ++deckMutationSeqRef.current;
+    const anchor = captureViewportAnchor();
+    setSwitchingDeckCard(true);
+    inFlightDeckMutationsRef.current++;
+
+    try {
+      const destDeckId = mode === 'pull_move' || mode === 'pull_swap' ? deckIdForReq : targetDeckId;
+      setCardForcedOnBuylist(destDeckId, card.name, false);
+
+      const res = await fetch(`/api/decks/${deckIdForReq}/cards/${card.id}/switch`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ targetDeckId, mode, quantity })
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showBuylistToast('error', json.error || `Failed to switch card (HTTP ${res.status})`);
+        return;
+      }
+
+      setSwitchModalCard(null);
+      if (activeDeckIdRef.current === deckIdForReq && reqSeq === deckMutationSeqRef.current) {
+        if (json.deckDetail) {
+          setDeckDetail(applyForcedBuylistToDeckDetail(json.deckDetail));
+          adjustScrollToAnchor(anchor);
+        } else {
+          await loadDeckDetail(deckIdForReq, false);
+        }
+      }
+      showBuylistToast('success', `⇄ ${json.message || `Switched ${card.name} between decks!`}`);
+      void onRefreshGlobal();
+    } catch (err: any) {
+      showBuylistToast('error', err?.message || 'Network error while switching card between decks.');
+    } finally {
+      setSwitchingDeckCard(false);
       inFlightDeckMutationsRef.current = Math.max(0, inFlightDeckMutationsRef.current - 1);
     }
   }
@@ -3741,6 +3805,24 @@ export const DecksView: React.FC<DecksViewProps> = ({
 
                       <td className="py-2.5 px-3 text-right whitespace-nowrap">
                         <div className="inline-flex items-center justify-end gap-1.5">
+                          {rowId &&
+                            decks.length > 1 &&
+                            (m.owned_total_qty || 0) > 0 &&
+                            m.other_decks &&
+                            m.other_decks.length > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const fullCard = cards.find(c => c.id === rowId);
+                                  if (fullCard) openSwitchDeckModal(fullCard);
+                                }}
+                                className="px-2 py-1 rounded-lg bg-sky-500/20 hover:bg-sky-500/35 border border-sky-400/50 text-sky-200 font-bold text-xs inline-flex items-center gap-1 cursor-pointer"
+                                title={`Switch owned copy from ${m.other_decks.map(d => d.deck_name).join(', ')} without marking bought`}
+                              >
+                                <ArrowLeftRight className="w-3.5 h-3.5" />
+                                Switch Deck
+                              </button>
+                            )}
                           {rowId && (m.force_buy || 0) > 0 && (m.owned_total_qty || 0) > 0 && (
                             <button
                               type="button"
@@ -4769,6 +4851,22 @@ export const DecksView: React.FC<DecksViewProps> = ({
                                     </span>
                                   )}
 
+                                  {decks.length > 1 &&
+                                    isMissing &&
+                                    (item.owned_qty || 0) > 0 &&
+                                    item.other_decks &&
+                                    item.other_decks.length > 0 && (
+                                      <button
+                                        type="button"
+                                        onClick={() => openSwitchDeckModal(item)}
+                                        className="px-1.5 py-0.5 rounded bg-sky-500/20 hover:bg-sky-500/35 border border-sky-400/50 text-sky-200 text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer transition"
+                                        title={`Switch your owned copy from ${item.other_decks.map(d => d.deck_name).join(', ')} into this deck without deleting extras or marking bought`}
+                                      >
+                                        <ArrowLeftRight className="w-3 h-3" />
+                                        Switch Deck
+                                      </button>
+                                    )}
+
                                   {/* Prominent One-Click Move to Commander / Background Badge right on the card */}
                                   {deck.format === 'commander' &&
                                     item.board !== 'commander' &&
@@ -4873,6 +4971,17 @@ export const DecksView: React.FC<DecksViewProps> = ({
                                   >
                                     <Plus className="w-3 h-3" />
                                   </button>
+
+                                  {decks.length > 1 && (
+                                    <button
+                                      type="button"
+                                      onClick={() => openSwitchDeckModal(item)}
+                                      className="p-1 rounded text-sky-300 hover:text-white hover:bg-sky-600/80 cursor-pointer transition"
+                                      title="Switch card to/from another deck (transfers owned copy without marking bought)"
+                                    >
+                                      <ArrowLeftRight className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
 
                                   {deck.format === 'commander' && item.board !== 'commander' && (
                                     <button
@@ -5750,6 +5859,273 @@ export const DecksView: React.FC<DecksViewProps> = ({
           </div>
         );
       })()}
+
+      {/* Switch Card Between Decks Modal */}
+      {switchModalCard && (() => {
+        const otherDecks = decks.filter(d => d.id !== deck.id);
+        const sharedWithDecks = switchModalCard.other_decks || [];
+        const hasOwnedInVault = (switchModalCard.owned_qty || 0) > 0;
+        const missingHere = (switchModalCard.missing_qty || 0) > 0;
+        const activeTargetId = switchTargetDeckId ?? otherDecks[0]?.id ?? null;
+        const activeTargetDeck = otherDecks.find(d => d.id === activeTargetId) || null;
+        const maxSwitchQty = Math.max(1, Number(switchModalCard.quantity || 1));
+
+        return (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 backdrop-blur-sm p-4"
+            onClick={() => !switchingDeckCard && setSwitchModalCard(null)}
+          >
+            <div
+              className="bg-slate-900 border border-sky-500/40 rounded-2xl max-w-xl w-full max-h-[90vh] flex flex-col shadow-2xl overflow-hidden"
+              onClick={e => e.stopPropagation()}
+            >
+              {/* Header */}
+              <div className="flex items-center justify-between px-5 py-4 border-b border-slate-800">
+                <div className="flex items-center gap-3 min-w-0">
+                  {switchModalCard.image_small ? (
+                    <img
+                      src={switchModalCard.image_small}
+                      alt={switchModalCard.name}
+                      className="w-10 h-14 rounded-lg object-cover border border-slate-700 shrink-0"
+                    />
+                  ) : (
+                    <div className="p-2.5 rounded-xl bg-sky-500/15 border border-sky-500/30 text-sky-300 shrink-0">
+                      <ArrowLeftRight className="w-5 h-5" />
+                    </div>
+                  )}
+                  <div className="min-w-0">
+                    <h3 className="text-base font-bold text-slate-100 flex items-center gap-1.5 truncate">
+                      <ArrowLeftRight className="w-4 h-4 text-sky-400 shrink-0" />
+                      <span className="truncate">Switch Card Between Decks</span>
+                    </h3>
+                    <div className="text-xs text-slate-300 font-semibold truncate mt-0.5">
+                      {switchModalCard.quantity}x {switchModalCard.name}
+                      <span className="text-slate-400 font-normal">
+                        {' '}• Own {switchModalCard.owned_qty || 0} in Vault
+                      </span>
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={switchingDeckCard}
+                  onClick={() => setSwitchModalCard(null)}
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-100 hover:bg-slate-800 transition cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              {/* Body */}
+              <div className="p-5 overflow-y-auto space-y-4">
+                {/* Pull owned copy from another deck into THIS deck */}
+                {sharedWithDecks.length > 0 && hasOwnedInVault && (
+                  <div className="p-4 rounded-xl bg-sky-950/35 border border-sky-500/40 space-y-3">
+                    <div>
+                      <div className="text-xs font-extrabold uppercase tracking-wider text-sky-300 flex items-center gap-1.5">
+                        <ArrowLeftRight className="w-3.5 h-3.5" />
+                        <span>
+                          {missingHere
+                            ? `Pull Owned Copy Into "${deck.name}"`
+                            : `Card Also Listed in Other Deck(s)`}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-300 mt-0.5">
+                        Transfers your existing Vault copy straight to <strong>{deck.name}</strong> — no extra inventory copies and no need to mark bought.
+                      </p>
+                    </div>
+
+                    <div className="space-y-2">
+                      {sharedWithDecks.map(od => (
+                        <div
+                          key={od.deck_id}
+                          className="p-2.5 rounded-xl bg-slate-950/85 border border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs"
+                        >
+                          <div className="min-w-0">
+                            <div className="font-bold text-slate-100 truncate">
+                              {od.deck_name}{' '}
+                              <span className="text-slate-400 font-mono text-[11px]">({od.quantity}x)</span>
+                            </div>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <button
+                              type="button"
+                              disabled={switchingDeckCard}
+                              onClick={() =>
+                                handleSwitchDeckCard(
+                                  switchModalCard,
+                                  od.deck_id,
+                                  'pull_move',
+                                  Math.min(switchQty, od.quantity || 1)
+                                )
+                              }
+                              className="px-2.5 py-1.5 rounded-lg bg-sky-500 hover:bg-sky-400 disabled:opacity-50 text-slate-950 font-bold text-[11px] cursor-pointer transition"
+                              title={`Remove from "${od.deck_name}" and assign your owned copy to "${deck.name}"`}
+                            >
+                              Move From {od.deck_name}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={switchingDeckCard}
+                              onClick={() =>
+                                handleSwitchDeckCard(
+                                  switchModalCard,
+                                  od.deck_id,
+                                  'pull_swap',
+                                  Math.min(switchQty, maxSwitchQty)
+                                )
+                              }
+                              className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-50 border border-sky-500/40 text-sky-200 font-semibold text-[11px] cursor-pointer transition"
+                              title={`Keep card in "${od.deck_name}" list (as Need to Buy) and assign your owned Vault copy to "${deck.name}"`}
+                            >
+                              Swap Ownership Only
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Move or transfer from THIS deck to another deck */}
+                <div className="p-4 rounded-xl bg-slate-950 border border-slate-800 space-y-3">
+                  <div>
+                    <div className="text-xs font-extrabold uppercase tracking-wider text-amber-300">
+                      Send From &ldquo;{deck.name}&rdquo; to Another Deck
+                    </div>
+                    <p className="text-[11px] text-slate-400 mt-0.5">
+                      Moves this card and transfers your owned Vault copy to the chosen deck (automatically fulfills Buy List entries without creating duplicates).
+                    </p>
+                  </div>
+
+                  {otherDecks.length === 0 ? (
+                    <div className="text-xs text-slate-400">Create another deck first to switch cards between decks.</div>
+                  ) : (
+                    <>
+                      <div className="flex flex-wrap items-center gap-2.5">
+                        <div className="flex-1 min-w-[200px]">
+                          <label className="block text-[11px] text-slate-400 mb-1 font-semibold">
+                            Destination Deck
+                          </label>
+                          <select
+                            value={activeTargetId ?? ''}
+                            onChange={e => setSwitchTargetDeckId(Number(e.target.value))}
+                            className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-xs text-slate-100 font-semibold"
+                          >
+                            {otherDecks.map(d => {
+                              const alreadyHas = sharedWithDecks.some(od => od.deck_id === d.id);
+                              const needsInTarget = d.ownership?.missingCards?.some(
+                                mc =>
+                                  mc.scryfall_id === switchModalCard.scryfall_id ||
+                                  mc.name.toLowerCase() === switchModalCard.name.toLowerCase()
+                              );
+                              return (
+                                <option key={d.id} value={d.id}>
+                                  {d.name} ({d.format.toUpperCase()})
+                                  {needsInTarget ? ' — 🛒 On Buy List' : alreadyHas ? ' — Also Listed' : ''}
+                                </option>
+                              );
+                            })}
+                          </select>
+                        </div>
+
+                        {maxSwitchQty > 1 && (
+                          <div className="w-24">
+                            <label className="block text-[11px] text-slate-400 mb-1 font-semibold">
+                              Qty (1–{maxSwitchQty})
+                            </label>
+                            <input
+                              type="number"
+                              min={1}
+                              max={maxSwitchQty}
+                              value={switchQty}
+                              onChange={e =>
+                                setSwitchQty(
+                                  Math.max(1, Math.min(maxSwitchQty, Number(e.target.value) || 1))
+                                )
+                              }
+                              className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-xs font-mono font-bold text-amber-300"
+                            />
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 pt-1">
+                        <button
+                          type="button"
+                          disabled={switchingDeckCard || !activeTargetId}
+                          onClick={() =>
+                            activeTargetId &&
+                            handleSwitchDeckCard(switchModalCard, activeTargetId, 'move', switchQty)
+                          }
+                          className="flex-1 min-w-[180px] px-3.5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 font-bold text-xs flex items-center justify-center gap-1.5 shadow-md transition cursor-pointer"
+                        >
+                          <ArrowLeftRight className="w-4 h-4" />
+                          <span>
+                            Move {switchQty > 1 ? `${switchQty}x ` : ''}to {activeTargetDeck?.name || 'Deck'}
+                          </span>
+                        </button>
+
+                        {hasOwnedInVault && (
+                          <button
+                            type="button"
+                            disabled={switchingDeckCard || !activeTargetId}
+                            onClick={() =>
+                              activeTargetId &&
+                              handleSwitchDeckCard(
+                                switchModalCard,
+                                activeTargetId,
+                                'swap_to_target',
+                                switchQty
+                              )
+                            }
+                            className="px-3.5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-50 border border-slate-700 text-slate-200 font-semibold text-xs transition cursor-pointer"
+                            title="Keep card in this deck's list and transfer only your owned Vault copy to the chosen deck"
+                          >
+                            Give Owned Copy Only
+                          </button>
+                        )}
+                      </div>
+                    </>
+                  )}
+                </div>
+              </div>
+
+              {/* Footer */}
+              <div className="flex items-center justify-end px-5 py-3 bg-slate-950/80 border-t border-slate-800">
+                <button
+                  type="button"
+                  disabled={switchingDeckCard}
+                  onClick={() => setSwitchModalCard(null)}
+                  className="px-4 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold text-xs cursor-pointer"
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Floating Feedback Toast (visible even when scrolled in Decklist) */}
+      {buylistFeedback && (
+        <div
+          className={`fixed bottom-5 right-5 z-50 max-w-md px-4 py-3 rounded-2xl border shadow-2xl text-xs font-bold flex items-center gap-3 ${
+            buylistFeedback.type === 'success'
+              ? 'bg-emerald-950/95 border-emerald-400/60 text-emerald-100'
+              : 'bg-rose-950/95 border-rose-400/60 text-rose-100'
+          }`}
+        >
+          <span>{buylistFeedback.message}</span>
+          <button
+            type="button"
+            onClick={() => setBuylistFeedback(null)}
+            className="p-1 rounded-lg bg-slate-900/70 hover:bg-slate-800 text-slate-300 cursor-pointer shrink-0"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
     </div>
   );
 };
